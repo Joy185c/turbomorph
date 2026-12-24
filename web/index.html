@@ -9,7 +9,7 @@
   <title>TURBOMORPH — AR 3D Racing Garage</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
-  <link rel="stylesheet" href="./styles.css?v=11">
+  <link rel="stylesheet" href="./styles.css?v=12">
   <script type="importmap">
     {
       "imports": {
@@ -220,10 +220,17 @@
     <div class="toggle-list">
       <div class="toggle-row">
         <div>
-          <div>Dynamic 3D Road</div>
-          <div class="toggle-sub">Extends endless world-space lane segments ahead</div>
+          <div>Road Guide Line</div>
+          <div class="toggle-sub">Optional lane overlay (off for pure camera floor)</div>
         </div>
-        <button id="togRoad" class="pill-btn toggled" type="button">On</button>
+        <button id="togRoad" class="pill-btn" type="button">Off</button>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div>Ramps &amp; Cones</div>
+          <div class="toggle-sub">Optional 3D jump ramps, boost pads &amp; cones</div>
+        </div>
+        <button id="togProps" class="pill-btn" type="button">Off</button>
       </div>
       <div class="toggle-row">
         <div>
@@ -263,6 +270,6 @@
     </div>
   </div>
 
-  <script type="module" src="./app.js?v=11"></script>
+  <script type="module" src="./app.js?v=12"></script>
 </body>
 </html>

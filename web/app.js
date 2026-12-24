@@ -76,7 +76,8 @@ const state = {
   mode: "draw", // "draw" | "transform" | "truck"
   vehicleId: validVehIds.has(savedVeh) ? savedVeh : "gt_sports",
   colorHex: validColorHex.has(savedCol) ? savedCol : "#22c55e",
-  roadOn: true,
+  roadOn: false,          // Pure real-life AR floor by default (toggleable optional guide)
+  propsOn: false,         // Optional ramps/boost pads/cones (off by default for clean floor AR)
   obsOn: false,
   handOn: false,
   handStatus: "Off",
@@ -870,26 +871,27 @@ const truck = {
       }
     }
 
-    // Steering ramp & vehicle-tuned handbrake drift
-    const sRate = Math.abs(this.steerTarget) > Math.abs(this.steerSmooth) ? 9.5 : 11.5;
+    // Faster, more flexible steering response & crisp return-to-center
+    const sRate = Math.abs(this.steerTarget) > Math.abs(this.steerSmooth) ? 13.0 : 15.0;
     const diff = this.steerTarget - this.steerSmooth;
     const stepS = sRate * dt;
     this.steerSmooth = Math.abs(diff) <= stepS ? this.steerTarget : this.steerSmooth + Math.sign(diff) * stepS;
 
-    const drifting = !airborne && handbrake && Math.abs(this.speed) > 2.0 && Math.abs(this.steerSmooth) > 0.22;
+    const drifting = !airborne && handbrake && Math.abs(this.speed) > 2.0 && Math.abs(this.steerSmooth) > 0.2;
     this.isDrifting = drifting;
     this.driftFactor += ((drifting ? 1 : 0) - this.driftFactor) * Math.min(1, dt * 8);
 
-    const speedNorm = Math.min(1, Math.abs(this.speed) / 14);
-    const maxSteerDeg = (drifting ? activePhysics.steerMaxDeg + 6 : activePhysics.steerMaxDeg) * (1 - 0.14 * speedNorm);
-    const wheelbase = Math.max(2.1, activePhysics.wheelbase * this.scale * 0.85);
+    const speedNorm = Math.min(1, Math.abs(this.speed) / 16);
+    const maxSteerDeg = (drifting ? activePhysics.steerMaxDeg + 6 : activePhysics.steerMaxDeg) * (1 - 0.1 * speedNorm);
+    const wheelbase = Math.max(2.0, activePhysics.wheelbase * this.scale * 0.8);
     const steerAng = (maxSteerDeg * Math.PI / 180) * this.steerSmooth;
     if (!airborne) {
-      if (Math.abs(this.speed) > 0.15) {
-        const turnMult = drifting ? 1.65 : 1.18;
+      if (Math.abs(this.speed) > 0.12) {
+        const turnMult = drifting ? 1.85 : 1.38;
         this.heading += (this.speed / wheelbase) * Math.tan(steerAng) * turnMult * dt;
-      } else if (Math.abs(this.steerSmooth) > 0.2) {
-        this.heading += this.steerSmooth * 2.1 * dt;
+      } else if (Math.abs(this.steerSmooth) > 0.18) {
+        // Super nimble 360° pivot spin right on the real floor
+        this.heading += this.steerSmooth * 2.85 * dt;
       }
     }
 
@@ -979,7 +981,7 @@ function syncTruckMesh(_alpha = 1, extraScale = 1) {
     const right = (sp[1].pos + sp[3].pos) / 2;
     const airPitch = truck.y > 0.02 ? Math.max(-0.28, Math.min(0.32, truck.vy * 0.026)) : 0;
     activeRig.bodyGroup.position.y = bob;
-    activeRig.bodyGroup.rotation.x = Math.atan2(front - rear, activePhysics.wheelbase) + airPitch + truck.rampPitch;
+    activeRig.bodyGroup.rotation.x = Math.atan2(front - rear, activePhysics.wheelbase) + airPitch + (state.propsOn ? truck.rampPitch : 0);
     activeRig.bodyGroup.rotation.z = Math.atan2(left - right, activePhysics.wheelbase);
   }
   for (let i = 0; i < activeRig.wheels.length; i++) {
@@ -1063,14 +1065,23 @@ const coins = {
   },
 
   spawnAheadWave(count = 6) {
+    // Free-roam coin scatter around the car on your real floor (360° play!)
     const f = truck.forwardVec();
     const r = truck.rightVec();
-    const curveDir = Math.random() < 0.5 ? 1 : -1;
     for (let i = 0; i < count; i++) {
-      const dist = 7.0 + i * 4.4;
-      const lat = Math.sin(i * 0.55) * 2.1 * curveDir;
-      const wx = truck.x + f.x * dist + r.x * lat;
-      const wz = truck.z + f.z * dist + r.z * lat;
+      let wx, wz;
+      if (i < 2) {
+        // Two coins softly inviting ahead of nose
+        const dist = 5.5 + i * 4.2;
+        wx = truck.x + f.x * dist + r.x * (i === 0 ? -1.4 : 1.4);
+        wz = truck.z + f.z * dist + r.z * (i === 0 ? -1.4 : 1.4);
+      } else {
+        // Remaining coins spread around a wide free-roam ring on the floor
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 5.5 + Math.random() * 11.5;
+        wx = truck.x + Math.cos(ang) * rad;
+        wz = truck.z + Math.sin(ang) * rad;
+      }
       if (this.items.some((o) => Math.hypot(o.x - wx, o.z - wz) < 2.8)) continue;
       this.makeCoin(wx, wz);
     }
@@ -1325,9 +1336,11 @@ function beginWorldSession(wx, wz, heading, scale, fromTransform = false) {
   contactBlob.visible = true;
   followCam.snapTo(wx, wz);
   worldRoad.setVisible(state.roadOn);
-  worldRoad.resetAt(wx, wz, heading);
-  worldProps.setVisible(true);
-  worldProps.resetAt(wx, wz, heading);
+  if (state.roadOn) worldRoad.resetAt(wx, wz, heading);
+  else worldRoad.clear();
+  worldProps.setVisible(state.propsOn);
+  if (state.propsOn) worldProps.resetAt(wx, wz, heading);
+  else worldProps.clear();
   skidMarks.clear();
   state.lastSkidDist = 0;
   state.boostPadTimer = 0;
@@ -1929,7 +1942,8 @@ drawCanvas.addEventListener("pointerdown", (ev) => {
     truck.speed = 0;
     truck.targetSpeed = 0;
     state.cruiseOn = false;
-    worldRoad.resetAt(pt.x, pt.z, truck.heading);
+    if (state.roadOn) worldRoad.resetAt(pt.x, pt.z, truck.heading);
+    if (state.propsOn) worldProps.resetAt(pt.x, pt.z, truck.heading);
     spatialAnchor.pinAt(ev.clientX, ev.clientY, videoEl, state.camFacing === "user", followCam);
     obstacle.reset();
     if (state.camActive) obstacle.calibrate();
@@ -2168,6 +2182,7 @@ function syncToggleButtons() {
   };
   setT("togAnchor", state.anchorOn);
   setT("togRoad", state.roadOn);
+  setT("togProps", state.propsOn);
   setT("togObstacle", state.obsOn);
   setT("togHand", state.handOn);
   $("btnSpotPin")?.classList.toggle("toggled", state.spotPickMode);
@@ -2175,7 +2190,7 @@ function syncToggleButtons() {
 }
 
 function updateGauge(kmhAbs) {
-  const maxKmh = 155;
+  const maxKmh = 185;
   const ratio = Math.max(0, Math.min(1, kmhAbs / maxKmh));
   if (arcClipRect) {
     // Arc outer stroke spans x=16..204 (188 px wide) for linear 0..100% fill across browsers
@@ -2410,6 +2425,14 @@ $("togRoad")?.addEventListener("click", () => {
   state.roadOn = !state.roadOn;
   worldRoad.setVisible(state.roadOn);
   if (state.roadOn && state.mode === "truck") worldRoad.resetAt(truck.x, truck.z, truck.heading);
+  else worldRoad.clear();
+  updateHUD();
+});
+$("togProps")?.addEventListener("click", () => {
+  state.propsOn = !state.propsOn;
+  worldProps.setVisible(state.propsOn);
+  if (state.propsOn && state.mode === "truck") worldProps.resetAt(truck.x, truck.z, truck.heading);
+  else worldProps.clear();
   updateHUD();
 });
 $("togObstacle")?.addEventListener("click", () => {
@@ -2518,7 +2541,7 @@ function loop(nowMs) {
   // Advance persistent world-space vehicle physics & dynamic 3D road
   updateDriving(dt);
 
-  // Smooth third-person follow camera keeps vehicle inside comfort screen region
+  // Follow camera stays centered smoothly; keep real camera floor completely open!
   followCam.update(dt, truck, state.mode);
 
   // Redraw demo world-space perspective grid scrolling smoothly under camera
