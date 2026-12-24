@@ -116,10 +116,12 @@ const state = {
 const GEAR_MULT = { 1: 0.62, 2: 1.0, 3: 1.48, 4: 2.05 };
 let activePhysics = VEHICLE_PHYSICS.gt_sports;
 
-// PWA Service Worker registration
+// PWA Service Worker registration (auto-checks for new deploys & refreshes stale caches)
 if ("serviceWorker" in navigator) {
   window.addEventListener("load", () => {
-    navigator.serviceWorker.register("./sw.js").catch(() => {});
+    navigator.serviceWorker.register("./sw.js").then((reg) => {
+      reg.update().catch(() => {});
+    }).catch(() => {});
   });
 }
 
@@ -474,76 +476,81 @@ const soundEngine = {
   noiseBuf: null,
 
   unlock() {
-    if (this.ctx) {
-      if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
-      return;
+    try {
+      if (this.ctx) {
+        if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+        return;
+      }
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      const ctx = new AC();
+      this.ctx = ctx;
+
+      const sr = ctx.sampleRate;
+      const buf = ctx.createBuffer(1, sr * 1.2, sr);
+      const data = buf.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      this.noiseBuf = buf;
+
+      const flt = ctx.createBiquadFilter();
+      flt.type = "lowpass";
+      flt.frequency.value = 180;
+      const eg = ctx.createGain();
+      eg.gain.value = 0.0;
+      const o1 = ctx.createOscillator();
+      o1.type = "sawtooth";
+      o1.frequency.value = 52;
+      const o2 = ctx.createOscillator();
+      o2.type = "triangle";
+      o2.frequency.value = 104;
+      o1.connect(flt);
+      o2.connect(flt);
+      flt.connect(eg);
+      eg.connect(ctx.destination);
+      o1.start();
+      o2.start();
+      this.engOsc1 = o1;
+      this.engOsc2 = o2;
+      this.engFilter = flt;
+      this.engGain = eg;
+
+      const hg = ctx.createGain();
+      hg.gain.value = 0.0;
+      const hFlt = ctx.createBiquadFilter();
+      hFlt.type = "lowpass";
+      hFlt.frequency.value = 1700;
+      const ho1 = ctx.createOscillator();
+      ho1.type = "sawtooth";
+      ho1.frequency.value = 410;
+      const ho2 = ctx.createOscillator();
+      ho2.type = "sawtooth";
+      ho2.frequency.value = 515;
+      ho1.connect(hFlt);
+      ho2.connect(hFlt);
+      hFlt.connect(hg);
+      hg.connect(ctx.destination);
+      ho1.start();
+      ho2.start();
+      this.hornGain = hg;
+
+      const ns = ctx.createBufferSource();
+      ns.buffer = buf;
+      ns.loop = true;
+      const bf = ctx.createBiquadFilter();
+      bf.type = "bandpass";
+      bf.frequency.value = 1450;
+      bf.Q.value = 3.2;
+      const dg = ctx.createGain();
+      dg.gain.value = 0.0;
+      ns.connect(bf);
+      bf.connect(dg);
+      dg.connect(ctx.destination);
+      ns.start();
+      this.driftGain = dg;
+    } catch (err) {
+      console.warn("Audio unlock skipped:", err);
+      this.ctx = null;
     }
-    const AC = window.AudioContext || window.webkitAudioContext;
-    if (!AC) return;
-    const ctx = new AC();
-    this.ctx = ctx;
-
-    const sr = ctx.sampleRate;
-    const buf = ctx.createBuffer(1, sr * 1.2, sr);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
-    this.noiseBuf = buf;
-
-    const flt = ctx.createBiquadFilter();
-    flt.type = "lowpass";
-    flt.frequency.value = 180;
-    const eg = ctx.createGain();
-    eg.gain.value = 0.0;
-    const o1 = ctx.createOscillator();
-    o1.type = "sawtooth";
-    o1.frequency.value = 52;
-    const o2 = ctx.createOscillator();
-    o2.type = "triangle";
-    o2.frequency.value = 104;
-    o1.connect(flt);
-    o2.connect(flt);
-    flt.connect(eg);
-    eg.connect(ctx.destination);
-    o1.start();
-    o2.start();
-    this.engOsc1 = o1;
-    this.engOsc2 = o2;
-    this.engFilter = flt;
-    this.engGain = eg;
-
-    const hg = ctx.createGain();
-    hg.gain.value = 0.0;
-    const hFlt = ctx.createBiquadFilter();
-    hFlt.type = "lowpass";
-    hFlt.frequency.value = 1700;
-    const ho1 = ctx.createOscillator();
-    ho1.type = "sawtooth";
-    ho1.frequency.value = 410;
-    const ho2 = ctx.createOscillator();
-    ho2.type = "sawtooth";
-    ho2.frequency.value = 515;
-    ho1.connect(hFlt);
-    ho2.connect(hFlt);
-    hFlt.connect(hg);
-    hg.connect(ctx.destination);
-    ho1.start();
-    ho2.start();
-    this.hornGain = hg;
-
-    const ns = ctx.createBufferSource();
-    ns.buffer = buf;
-    ns.loop = true;
-    const bf = ctx.createBiquadFilter();
-    bf.type = "bandpass";
-    bf.frequency.value = 1450;
-    bf.Q.value = 3.2;
-    const dg = ctx.createGain();
-    dg.gain.value = 0.0;
-    ns.connect(bf);
-    bf.connect(dg);
-    dg.connect(ctx.destination);
-    ns.start();
-    this.driftGain = dg;
   },
 
   updateEngine(speed, drifting, boosting, active) {
@@ -1961,6 +1968,15 @@ drawCanvas.addEventListener("pointercancel", endPointer);
 // Camera Startup & Switching
 // =========================================================================
 async function startCamera(facing = "environment") {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    startDemoMode();
+    return;
+  }
+  const btn = $("btnStartCam");
+  if (btn && !startGate?.classList.contains("hidden")) {
+    btn.textContent = "Opening camera...";
+    btn.disabled = true;
+  }
   if (state.camStream) {
     state.camStream.getTracks().forEach((t) => t.stop());
     state.camStream = null;
@@ -1993,12 +2009,17 @@ async function startCamera(facing = "environment") {
     videoEl.style.display = "block";
     const s = stream.getVideoTracks()[0]?.getSettings?.() || {};
     state.camLabel = s.width && s.height ? `${s.width}x${s.height}` : "Live";
-    startGate.classList.add("hidden");
+    startGate?.classList.add("hidden");
     $("btnBackCam")?.classList.toggle("accent", facing === "environment");
     $("btnFrontCam")?.classList.toggle("accent", facing === "user");
     updateHUD();
   } catch (_err) {
     startDemoMode();
+  } finally {
+    if (btn) {
+      btn.textContent = "Start AR Camera";
+      btn.disabled = false;
+    }
   }
 }
 

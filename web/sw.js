@@ -1,9 +1,9 @@
-const CACHE_NAME = "turbo-ar-v10";
+const CACHE_NAME = "turbo-ar-v11";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css",
-  "./app.js",
+  "./styles.css?v=11",
+  "./app.js?v=11",
   "./world_system.js",
   "./world_props.js",
   "./vehicles.js",
@@ -13,6 +13,9 @@ const STATIC_ASSETS = [
   "./assets/body_paint.png",
   "./assets/body_paint_yellow.png",
 ];
+
+// Code files ALWAYS use Network-First so deploys never mix stale HTML with new JS!
+const NETWORK_FIRST_EXT = /\.(?:html|js|css|json)$/i;
 
 self.addEventListener("install", (event) => {
   event.waitUntil(
@@ -33,6 +36,24 @@ self.addEventListener("fetch", (event) => {
   if (req.method !== "GET") return;
   const url = new URL(req.url);
   if (url.origin !== location.origin) return;
+
+  const isCode = url.pathname.endsWith("/") || NETWORK_FIRST_EXT.test(url.pathname);
+  if (isCode) {
+    event.respondWith(
+      fetch(req)
+        .then((resp) => {
+          if (resp && resp.status === 200) {
+            const clone = resp.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          }
+          return resp;
+        })
+        .catch(() => caches.match(req))
+    );
+    return;
+  }
+
+  // Heavy binary assets (.glb, .png, .svg) stay Cache-First for instant loads
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
