@@ -1,12 +1,9 @@
-const CACHE_NAME = "turbo-ar-v12";
+const CACHE_NAME = "turbo-ar-v13";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=12",
-  "./app.js?v=12",
-  "./world_system.js",
-  "./world_props.js",
-  "./vehicles.js",
+  "./styles.css?v=13",
+  "./app.js?v=13",
   "./manifest.json",
   "./icon.svg",
   "./assets/monster_truck.glb",
@@ -53,7 +50,6 @@ self.addEventListener("fetch", (event) => {
     return;
   }
 
-  // Heavy binary assets (.glb, .png, .svg) stay Cache-First for instant loads
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
