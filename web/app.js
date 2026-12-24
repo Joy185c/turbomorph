@@ -35,6 +35,7 @@ const dctx = drawCanvas.getContext("2d");
 const startGate = $("startGate");
 const speedBox = $("speedBox");
 const arcFill = $("arcFill");
+const arcClipRect = $("arcClipRect");
 const coachBar = $("coachBar");
 const coachText = $("coachText");
 const btnSmartEvade = $("btnSmartEvade");
@@ -2023,9 +2024,11 @@ function syncToggleButtons() {
 function updateGauge(kmhAbs) {
   const maxKmh = 155;
   const ratio = Math.max(0, Math.min(1, kmhAbs / maxKmh));
+  if (arcClipRect) {
+    // Arc outer stroke spans x=16..204 (188 px wide) for linear 0..100% fill across browsers
+    arcClipRect.setAttribute("width", String(Math.round(ratio * 188)));
+  }
   if (arcFill) {
-    const rightInset = Math.round((1 - ratio) * 100);
-    arcFill.style.clipPath = `inset(0 ${rightInset}% 0 0)`;
     arcFill.style.stroke = ratio >= 0.85 ? "#ef4444" : ratio >= 0.55 ? "#f4be2a" : "#84e148";
   }
 }

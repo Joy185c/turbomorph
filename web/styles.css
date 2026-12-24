@@ -341,7 +341,6 @@ button:focus-visible { outline: 2px solid var(--wire); outline-offset: 2px; }
   stroke: #84e148;
   stroke-width: 11;
   stroke-dasharray: 6 5;
-  clip-path: inset(0 100% 0 0);
   transition: stroke 160ms ease-out;
 }
 .gauge-center {

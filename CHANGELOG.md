@@ -1,5 +1,20 @@
 # Changelog
 
+## [1.1.0] - 2026-12-25
+
+### Added
+- **Browser AR Racing App (`web/`, Cloudflare Pages, `turbo-ar-v9`):**
+  - Dynamic third-person follow camera (`FollowCameraController`) and persistent `Y = 0` world-space vehicle coordinates with velocity look-ahead and comfort-zone framing (`web/world_system.js`).
+  - Dynamic non-overlapping 3D segmented road (`DynamicWorldRoad`) extending ahead as the vehicle drives and recycling old tiles behind.
+  - Confidence-gated monocular floor anchor (`SpatialAnchorTracker`) preserving last reliable transform on temporary tracking loss and smoothly reconciling on recovery.
+  - 5-vehicle 3D garage (`Monster`, `GT Coupe`, `Jeep 4x4`, `Cyber Truck`, `Buggy`) with 8 metallic paint finishes persisted to `localStorage` (`web/vehicles.js`).
+  - Translucent cyan outlined racing UI (`web/index.html`, `web/styles.css`) with steering arrows, cross-browser SVG-clipped RPM/speed arc gauge, racing pedals (`TURBO`, `BRAKE`, `GAS`), Ramp Jump physics, 3D floating `+10` coins, and procedural Web Audio SFX.
+  - Documented monocular tracking limitations in `web/TRACKING_LIMITATIONS.md`.
+
+### Fixed
+- Eliminated duplicate overlapping 3D road tiles in `DynamicWorldRoad.update()` by checking spacing against existing segments before spawning.
+- Switched semicircular RPM arc progress fill from CSS `clip-path: inset()` to an SVG `<clipPath><rect>` spanning `x=16..204` for consistent linear rendering on iOS Safari, Android Chrome, and Desktop.
+
 ## [1.0.0] - 2026-12-25
 
 ### Added

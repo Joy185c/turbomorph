@@ -115,8 +115,13 @@
     <div class="gauge-zone">
       <div class="gauge-wrap">
         <svg id="rpmArc" viewBox="0 0 220 112" aria-hidden="true">
+          <defs>
+            <clipPath id="arcClip">
+              <rect id="arcClipRect" x="16" y="0" width="0" height="120"/>
+            </clipPath>
+          </defs>
           <path class="arc-bg" d="M 22 102 A 88 88 0 0 1 198 102"/>
-          <path id="arcFill" class="arc-fg" d="M 22 102 A 88 88 0 0 1 198 102"/>
+          <path id="arcFill" class="arc-fg" clip-path="url(#arcClip)" d="M 22 102 A 88 88 0 0 1 198 102"/>
         </svg>
         <div class="gauge-center">
           <span id="speedBox" class="gauge-num">0</span>

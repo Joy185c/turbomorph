@@ -176,7 +176,7 @@ export class DynamicWorldRoad {
     this.lastHeading = 0;
     this.initialized = false;
 
-    this._tileGeo = new THREE.PlaneGeometry(WORLD_CONFIG.roadSegmentWidth, WORLD_CONFIG.roadSegmentSpacing + 0.35);
+    this._tileGeo = new THREE.PlaneGeometry(WORLD_CONFIG.roadSegmentWidth, WORLD_CONFIG.roadSegmentSpacing + 0.06);
     this._tileGeo.rotateX(-Math.PI / 2);
 
     this._tileMat = this._makeRoadTextureMat();
@@ -259,30 +259,39 @@ export class DynamicWorldRoad {
       return;
     }
 
-    // Drop a real world-space road tile whenever the car travels past the previous anchor
-    const distFromLast = Math.hypot(vehicle.x - this.lastX, vehicle.z - this.lastZ);
+    const spacing = WORLD_CONFIG.roadSegmentSpacing;
     const fx = -Math.sin(vehicle.heading);
     const fz = -Math.cos(vehicle.heading);
-    const aheadX = vehicle.x + fx * (WORLD_CONFIG.roadSegmentSpacing * 3.5);
-    const aheadZ = vehicle.z + fz * (WORLD_CONFIG.roadSegmentSpacing * 3.5);
 
-    if (Math.hypot(aheadX - this.lastX, aheadZ - this.lastZ) >= WORLD_CONFIG.roadSegmentSpacing * 0.92 &&
-        (distFromLast < 40)) {
-      this._spawnSegment(aheadX, aheadZ, vehicle.heading);
-      this.lastX = aheadX;
-      this.lastZ = aheadZ;
-      this.lastHeading = vehicle.heading;
-    }
-
-    // Also lay a crisp world tile right under the vehicle if it reversed/pivoted far sideways
-    const nearest = this.segments.reduce(
+    // Ensure there is always a seamless non-overlapping tile beneath the car
+    const nearestUnder = this.segments.reduce(
       (minD, s) => Math.min(minD, Math.hypot(s.x - vehicle.x, s.z - vehicle.z)),
       Infinity
     );
-    if (nearest > WORLD_CONFIG.roadSegmentSpacing * 1.15) {
+    if (nearestUnder > spacing * 0.92) {
       this._spawnSegment(vehicle.x, vehicle.z, vehicle.heading);
       this.lastX = vehicle.x;
       this.lastZ = vehicle.z;
+    }
+
+    // Extend clean non-overlapping road tiles out to 7 segments ahead of the car
+    for (let step = 1; step <= 7; step++) {
+      const tx = vehicle.x + fx * (step * spacing);
+      const tz = vehicle.z + fz * (step * spacing);
+      let tooClose = false;
+      for (let i = 0; i < this.segments.length; i++) {
+        const s = this.segments[i];
+        if (Math.hypot(s.x - tx, s.z - tz) < spacing * 0.72) {
+          tooClose = true;
+          break;
+        }
+      }
+      if (!tooClose) {
+        this._spawnSegment(tx, tz, vehicle.heading);
+        this.lastX = tx;
+        this.lastZ = tz;
+        this.lastHeading = vehicle.heading;
+      }
     }
   }
 }

@@ -1,7 +1,7 @@
 # TURBO — Project Status & Testing Report
 
 **Last Updated:** 2026-12-25
-**Current Phase:** All Phases (01 – 10) Implemented & Automated Verification Passed; Ready for Owner Live Physical Walkthrough
+**Current Phase:** Python Desktop App (Phases 01–10) Verified + Browser AR Racing App (`web/`, `turbo-ar-v9`) Deployed on Cloudflare Pages
 
 ---
 
@@ -24,14 +24,7 @@
 
 ## 2. Automated Test Results
 
-- **Unit & Component Tests (`pytest tests`):** **57 / 57 PASSED**
-  - `tests/test_camera.py` (4 passed)
-  - `tests/test_tracking.py` (8 passed)
-  - `tests/test_drawing.py` (7 passed)
-  - `tests/test_recognition.py` (9 passed)
-  - `tests/test_calibration.py` (11 passed)
-  - `tests/test_coordinates.py` (3 passed)
-  - `tests/test_vehicle.py` (15 passed)
+- **Unit & Component Tests (`pytest tests`):** **63 / 63 PASSED** (re-verified after 3D Monster Truck model repair)
 - **End-to-End 3D AR Pipeline Self-Test (`python scripts/selftest.py`):** **12 / 12 PASSED**
   - Renderer startup, 15-part GLB truck load, camera startup, live ArUco marker pose calibration, glowing blue sketch rendering, vehicle recognition (`96%`), spark transformation fade, sub-pixel tabletop placement (`0.3 px` error), 4-wheel rotation, forward driving, suspension spring animation, and smooth braking to `TRUCK_IDLE`.
   - Rendered stage screenshots saved in `logs/selftest/` (`01_calibrated.png` through `06_stopped.png`).
@@ -58,3 +51,4 @@ Because physical finger movement over a real kitchen countertop requires a human
 2. **Controlled Side-View Sketch Recognition:** Initial vehicle recognition is designed for a recognizable side-view vehicle sketch (elongated body aspect `1.4–4.5` with two circular wheels near the bottom), not arbitrary 3/4 perspective or top-down car drawings.
 3. **Procedural GLB Without `.blend` File:** Because Blender is not installed on this machine (and `D:` had ~2.4 GB free), `scripts/generate_truck_model.py` generates the articulated glTF 2.0 `monster_truck.glb` and textures directly in Python + NumPy rather than saving a `.blend` file.
 4. **Fixed Camera After 4-Point Calibration:** Live camera movement updates the 3D view only while **Marker tracked** mode sees the ArUco marker; **4-Point Calibration** assumes the webcam stays fixed.
+5. **Browser AR App (`web/`):** Runs client-side on a monocular RGB webcam without native 6DoF SLAM/depth. See `web/TRACKING_LIMITATIONS.md` for details.
