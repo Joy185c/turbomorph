@@ -471,37 +471,119 @@ svg.ic {
 .rc-cluster {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
   pointer-events: auto;
 }
 
 .rc-steer {
-  width: 56px;
-  height: 54px;
-  border-radius: 12px;
+  width: 58px;
+  height: 58px;
+  border-radius: 14px;
   padding: 0;
 }
 
-.pedal-cluster {
+/* Unified Right-Side Driving Control Pod */
+.drive-pod {
+  pointer-events: auto;
   display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 16px;
+  background: rgba(14, 16, 19, 0.72);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border: 1px solid var(--hairline);
+}
+
+.pod-speed-row {
+  display: grid;
+  grid-template-columns: 38px 1fr 38px;
+  align-items: center;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  overflow: hidden;
+  height: 36px;
+}
+
+.pod-mini {
+  min-width: 38px;
+  min-height: 36px;
+  height: 36px;
+  padding: 0;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  font-size: 18px;
+  font-weight: 700;
+  color: var(--text);
+}
+
+.pod-mini:active {
+  background: var(--surface-active);
+}
+
+#gearLabel {
+  text-align: center;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  color: var(--text);
+  border-left: 1px solid var(--hairline);
+  border-right: 1px solid var(--hairline);
+  white-space: nowrap;
+  padding: 0 8px;
+}
+
+.pod-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 68px);
   gap: 6px;
 }
 
 .rc-pedal {
-  min-width: 56px;
+  min-width: 68px;
   height: 54px;
-  padding: 0 10px;
+  padding: 0 8px;
   border-radius: 12px;
   font-size: 11px;
   font-weight: 700;
+  letter-spacing: 0.03em;
   flex-direction: column;
-  gap: 1px;
+  gap: 2px;
+  transition: transform 90ms ease-out, background 120ms ease-out, border-color 120ms ease-out;
 }
 
-.rc-pedal.drive-main {
-  min-width: 68px;
-  height: 58px;
-  font-size: 12px;
+.rc-pedal svg.ic {
+  width: 16px;
+  height: 16px;
+}
+
+.rc-pedal.boost-btn {
+  border-color: rgba(232, 178, 76, 0.45);
+  color: #f4d38c;
+}
+
+.rc-steer:active,
+.rc-steer.held,
+.rc-pedal.held {
+  transform: scale(0.94);
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.rc-pedal.brake-btn.held {
+  background: var(--err);
+  color: #160707;
+  border-color: var(--err);
+}
+
+.rc-pedal.boost-btn.held {
+  background: var(--warn);
+  color: #161005;
+  border-color: var(--warn);
 }
 
 .rc-steer.held,
@@ -639,22 +721,10 @@ body.spot-pick-mode #drawCanvas {
   .brand-name { font-size: 12px; }
   #speedBox { font-size: 11px; }
   #coachBar { font-size: 12px; padding: 8px 12px; }
-  .rc-steer { width: 52px; height: 52px; }
-  .pedal-cluster {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(64px, 1fr));
-    gap: 6px;
-  }
-  .rc-pedal, .rc-pedal.drive-main {
-    min-width: 64px;
-    height: 48px;
-    padding: 0 8px;
-    font-size: 11px;
-  }
-  .pedal-sub { display: none; }
-  .cockpit-top {
-    justify-content: flex-start;
-  }
+  .rc-steer { width: 54px; height: 54px; }
+  .pod-grid { grid-template-columns: repeat(2, 64px); }
+  .rc-pedal { min-width: 64px; height: 50px; }
+  .cockpit-top { justify-content: flex-start; }
 }
 
 /* ---- Auto Landscape Racing Game Layout (Mobile & Wide Short Viewports) ---- */
@@ -745,8 +815,11 @@ body.is-landscape #drawDock {
     height: 32px;
     font-size: 11px;
   }
-  .rc-steer { width: 52px; height: 50px; }
-  .rc-pedal { min-width: 52px; height: 50px; font-size: 11px; }
-  .rc-pedal.drive-main { min-width: 64px; height: 54px; }
-  .pedal-sub { display: none; }
+  .rc-steer { width: 50px; height: 50px; }
+  .drive-pod { padding: 6px; gap: 4px; }
+  .pod-speed-row { height: 32px; }
+  .pod-mini { min-height: 32px; height: 32px; }
+  .pod-grid { grid-template-columns: repeat(2, 60px); gap: 4px; }
+  .rc-pedal { min-width: 60px; height: 44px; font-size: 10px; }
+  .rc-pedal svg.ic { width: 14px; height: 14px; }
 }

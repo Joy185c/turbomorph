@@ -1205,16 +1205,16 @@ const obstacle = {
     this.roiScreen = roi;
     const sc = this.scorePatch(this.samplePatch(roi.x0, roi.y0, roi.x1, roi.y1));
 
-    if (sc >= 1.0) {
+    if (sc >= 1.28) {
       this.hitStreak++;
       this.clearStreak = 0;
-    } else if (sc < 0.74) {
+    } else if (sc < 0.85) {
       this.clearStreak++;
       this.hitStreak = 0;
     }
 
-    if (!this.blocked && this.hitStreak >= 3) this.blocked = true;
-    else if (this.blocked && this.clearStreak >= 4) this.blocked = false;
+    if (!this.blocked && this.hitStreak >= 4) this.blocked = true;
+    else if (this.blocked && this.clearStreak >= 3) this.blocked = false;
 
     if (this.blocked) {
       const lRect = this.zoneScreenRect(2.0, 4.8, -3.2, -1.2);
@@ -1874,7 +1874,8 @@ function updateDriving(dt) {
     state.autoDriveOrigin = null;
     truck.steerTarget = (k.left ? 1 : 0) - (k.right ? 1 : 0);
     if (k.drive || k.boost) {
-      if (obstacle.blocked) {
+      // BOOST always overrides sensor so a dark tile/shadow can never trap the user
+      if (obstacle.blocked && !k.boost) {
         truck.stop();
         state.cruiseOn = false;
       } else {
@@ -1955,7 +1956,7 @@ function updateHUD() {
   drawDock.classList.toggle("hidden", isTruck);
   rcHud.classList.toggle("active", isTruck);
   document.getElementById("btnSpotPin").style.display = isTruck ? "inline-flex" : "none";
-  gearLabel.textContent = `SPEED ${state.speedLevel}/4`;
+  gearLabel.textContent = `SPD ${state.speedLevel}/4`;
 
   const wc = sketch.wheels.length;
   document.getElementById("sp1").className = "step-pill " + (wc >= 1 ? "done" : "now");
@@ -2057,12 +2058,16 @@ document.getElementById("btnSizeUp").addEventListener("click", () => {
 
 document.getElementById("btnSpeedDown").addEventListener("click", () => {
   state.speedLevel = Math.max(1, state.speedLevel - 1);
-  if (state.cruiseOn) truck.drive();
+  if (navigator.vibrate) try { navigator.vibrate(10); } catch (_e) {}
+  if (state.cruiseOn || state.driveKeys.drive || state.driveKeys.boost) truck.drive(state.driveKeys.boost);
+  else if (state.driveKeys.reverse) truck.reverse();
   updateHUD();
 });
 document.getElementById("btnSpeedUp").addEventListener("click", () => {
   state.speedLevel = Math.min(4, state.speedLevel + 1);
-  if (state.cruiseOn) truck.drive();
+  if (navigator.vibrate) try { navigator.vibrate(10); } catch (_e) {}
+  if (state.cruiseOn || state.driveKeys.drive || state.driveKeys.boost) truck.drive(state.driveKeys.boost);
+  else if (state.driveKeys.reverse) truck.reverse();
   updateHUD();
 });
 document.getElementById("btnCruise").addEventListener("click", () => {
@@ -2093,25 +2098,33 @@ document.getElementById("togObstacle").addEventListener("click", () => { state.o
 document.getElementById("togVoice").addEventListener("click", () => { state.voiceOn = !state.voiceOn; updateHUD(); });
 document.getElementById("togHand").addEventListener("click", () => toggleHandTracking());
 
-// Multi-Touch Hold Pedals & Steering
+// Ultra-reliable Multi-Touch Pointer Events for Steering & Right Drive Pod
 document.querySelectorAll("[data-drive]").forEach((btn) => {
   const key = btn.dataset.drive;
+  const activePointers = new Set();
+
   const press = (e) => {
     e.preventDefault();
+    try { btn.setPointerCapture(e.pointerId); } catch (_err) {}
+    activePointers.add(e.pointerId);
     btn.classList.add("held");
     state.driveKeys[key] = true;
+    if (navigator.vibrate) try { navigator.vibrate(10); } catch (_e) {}
   };
+
   const release = (e) => {
-    e.preventDefault();
-    btn.classList.remove("held");
-    state.driveKeys[key] = false;
+    activePointers.delete(e.pointerId);
+    if (activePointers.size === 0) {
+      btn.classList.remove("held");
+      state.driveKeys[key] = false;
+    }
   };
-  btn.addEventListener("mousedown", press);
-  btn.addEventListener("mouseup", release);
-  btn.addEventListener("mouseleave", release);
-  btn.addEventListener("touchstart", press, { passive: false });
-  btn.addEventListener("touchend", release, { passive: false });
-  btn.addEventListener("touchcancel", release, { passive: false });
+
+  btn.addEventListener("pointerdown", press);
+  btn.addEventListener("pointerup", release);
+  btn.addEventListener("pointercancel", release);
+  btn.addEventListener("lostpointercapture", release);
+  btn.addEventListener("contextmenu", (e) => e.preventDefault());
 });
 
 // Desktop Keyboard Controls

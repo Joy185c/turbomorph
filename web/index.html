@@ -104,18 +104,14 @@
   <!-- Bottom Video-Game Driving Cockpit -->
   <div id="rcHud">
     <div class="cockpit-top">
-      <div class="gear-box">
-        <button id="btnSpeedDown" type="button" aria-label="Decrease Speed">-</button>
-        <span id="gearLabel">SPEED 2/4</span>
-        <button id="btnSpeedUp" type="button" aria-label="Increase Speed">+</button>
-      </div>
-      <button id="btnCruise" type="button">AUTO DRIVE</button>
+      <button id="btnCruise" type="button">AUTO</button>
       <button id="btnRoadQuick" class="toggled" type="button">ROAD</button>
       <button id="btnHandQuick" type="button">HAND RC</button>
       <button id="btnNewCar" type="button">+ NEW</button>
     </div>
 
     <div class="cockpit-main">
+      <!-- Left Side: Smooth Steering -->
       <div class="rc-cluster steer-cluster">
         <button class="rc-steer" type="button" data-drive="left" aria-label="Steer Left">
           <svg class="ic" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
@@ -125,23 +121,31 @@
         </button>
       </div>
 
-      <div class="rc-cluster pedal-cluster">
-        <button class="rc-pedal" type="button" data-drive="reverse">
-          <span>REV</span>
-          <span class="pedal-sub">Back</span>
-        </button>
-        <button class="rc-pedal brake-btn" type="button" data-drive="brake">
-          <span>BRAKE</span>
-          <span class="pedal-sub">Stop</span>
-        </button>
-        <button class="rc-pedal primary drive-main" type="button" data-drive="drive">
-          <span>DRIVE</span>
-          <span class="pedal-sub">Gas</span>
-        </button>
-        <button class="rc-pedal" type="button" data-drive="boost">
-          <span>BOOST</span>
-          <span class="pedal-sub">Turbo</span>
-        </button>
+      <!-- Right Side: Unified Functional Drive Pod (Speed -/+, Forward, Boost, Brake, Reverse) -->
+      <div class="drive-pod" aria-label="Car Driving Controls">
+        <div class="pod-speed-row">
+          <button id="btnSpeedDown" class="pod-mini" type="button" aria-label="Speed Down">−</button>
+          <span id="gearLabel">SPD 2/4</span>
+          <button id="btnSpeedUp" class="pod-mini" type="button" aria-label="Speed Up">+</button>
+        </div>
+        <div class="pod-grid">
+          <button class="rc-pedal primary" type="button" data-drive="drive" aria-label="Drive Forward">
+            <svg class="ic" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg>
+            <span>FWD</span>
+          </button>
+          <button class="rc-pedal boost-btn" type="button" data-drive="boost" aria-label="Turbo Boost">
+            <svg class="ic" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
+            <span>BOOST</span>
+          </button>
+          <button class="rc-pedal" type="button" data-drive="reverse" aria-label="Reverse Backward">
+            <svg class="ic" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
+            <span>BACK</span>
+          </button>
+          <button class="rc-pedal brake-btn" type="button" data-drive="brake" aria-label="Brake Stop">
+            <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
+            <span>BRAKE</span>
+          </button>
+        </div>
       </div>
     </div>
   </div>
