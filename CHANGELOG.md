@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.2.0] - 2026-12-25
+
+### Added
+- **Per-Vehicle Tuned Physics Profiles (`web/vehicles.js`, `turbo-ar-v10`):** Distinct `maxSpeed`, `accel`, `brake`, `wheelRadius`, `wheelbase`, `suspensionK/C`, `jumpImpulse`, `gravity`, `steerMaxDeg`, `driftSlip`, and `rollScale` for all 5 vehicles (`Monster`, `GT Coupe`, `Jeep 4x4`, `Cyber Truck`, `Buggy`), shown inside Garage cards.
+- **Interactive 3D World Props (`web/world_props.js`):**
+  - **3D Jump Ramps** with real sloped deck height & pitch alignment and auto-launch off the lip.
+  - **3D Speed Boost Pads** triggering turbo velocity surges, cyan/gold sparks, and boost synth SFX.
+  - **Physics Traffic Cones** with impulse knockback, gravity, tumble, and floor bounce (never freezing the vehicle).
+- **Persistent Pooled Tire Skid Marks (`SkidMarkPool`):** Ring buffer of 220 fading rubber tracks stamped under rear wheels during drifting, hard braking, high-torque launches, and hard landings.
+
 ## [1.1.0] - 2026-12-25
 
 ### Added

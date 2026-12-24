@@ -32,6 +32,95 @@ export const VEHICLE_CATALOG = [
   { id: "rally_buggy", name: "Buggy", desc: "Desert Cage" },
 ];
 
+// Tuned per-vehicle physics profiles (real driving feel difference per car!)
+export const VEHICLE_PHYSICS = {
+  monster_truck: {
+    label: "Heavy · High Jump",
+    maxSpeed: 10.6,
+    accel: 14.5,
+    brake: 17.5,
+    wheelRadius: 0.95,
+    wheelbase: 3.1,
+    suspensionK: 42,     // Soft, bouncy off-road springs
+    suspensionC: 5.2,
+    jumpImpulse: 12.6,   // Biggest air!
+    gravity: 26.0,
+    steerMaxDeg: 32,
+    driftSlip: 0.24,
+    rollScale: 1.45,     // Tall body leans noticeably in corners
+    trackWidth: 1.48,
+    rearZ: 1.55,
+  },
+  gt_sports: {
+    label: "Fast · Tight Grip",
+    maxSpeed: 14.2,
+    accel: 19.2,
+    brake: 23.0,
+    wheelRadius: 0.58,
+    wheelbase: 2.84,
+    suspensionK: 96,     // Stiff, planted track springs
+    suspensionC: 9.8,
+    jumpImpulse: 9.8,
+    gravity: 30.0,
+    steerMaxDeg: 35,
+    driftSlip: 0.34,     // Smooth controllable street drift
+    rollScale: 0.65,
+    trackWidth: 1.16,
+    rearZ: 1.42,
+  },
+  jeep_4x4: {
+    label: "Balanced · Trail",
+    maxSpeed: 11.4,
+    accel: 15.2,
+    brake: 18.5,
+    wheelRadius: 0.76,
+    wheelbase: 2.84,
+    suspensionK: 58,
+    suspensionC: 6.8,
+    jumpImpulse: 11.0,
+    gravity: 27.5,
+    steerMaxDeg: 34,
+    driftSlip: 0.22,
+    rollScale: 1.25,
+    trackWidth: 1.16,
+    rearZ: 1.42,
+  },
+  cyber_pickup: {
+    label: "EV Torque · Stable",
+    maxSpeed: 13.0,
+    accel: 22.0,         // Instant electric launch punch!
+    brake: 21.5,
+    wheelRadius: 0.72,
+    wheelbase: 3.24,
+    suspensionK: 82,
+    suspensionC: 8.8,
+    jumpImpulse: 10.6,
+    gravity: 29.0,
+    steerMaxDeg: 31,
+    driftSlip: 0.20,
+    rollScale: 0.72,
+    trackWidth: 1.22,
+    rearZ: 1.62,
+  },
+  rally_buggy: {
+    label: "Agile · Drift King",
+    maxSpeed: 12.8,
+    accel: 18.4,
+    brake: 20.0,
+    wheelRadius: 0.71,
+    wheelbase: 2.9,
+    suspensionK: 52,
+    suspensionC: 6.2,
+    jumpImpulse: 12.0,
+    gravity: 26.5,
+    steerMaxDeg: 40,     // Razor-sharp rally turn-in!
+    driftSlip: 0.42,     // Huge desert power-slides
+    rollScale: 1.05,
+    trackWidth: 1.30,
+    rearZ: 1.45,
+  },
+};
+
 // ---- Shared helper sprites & headlight beam ----
 function makeGlowSprite(colorInner = "rgba(255,248,224,0.58)", colorMid = "rgba(255,225,160,0.2)", opacity = 0.65) {
   const c = document.createElement("canvas");

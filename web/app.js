@@ -17,9 +17,11 @@ import {
 import {
   VEHICLE_CATALOG,
   VEHICLE_COLORS,
+  VEHICLE_PHYSICS,
   buildProceduralVehicle,
   wrapMonsterTruckGLB,
 } from "./vehicles.js";
+import { SkidMarkPool, WorldPropsManager } from "./world_props.js";
 
 // =========================================================================
 // Safe DOM Helper & Core References
@@ -91,6 +93,8 @@ const state = {
   score: 0,
   bestScore: Number(localStorage.getItem("turbo_best_score") || 0),
   lastCrashAt: 0,
+  boostPadTimer: 0,
+  lastSkidDist: 0,
   fpsSmooth: 60,
   lastFrameTime: performance.now(),
   obsTickTime: 0,
@@ -110,10 +114,7 @@ const state = {
 };
 
 const GEAR_MULT = { 1: 0.62, 2: 1.0, 3: 1.48, 4: 2.05 };
-const WHEEL_RADIUS_UNITS = 0.78;
-const WHEELBASE_UNITS = 3.0;
-const GRAVITY = 28.0;
-const JUMP_IMPULSE = 11.4;
+let activePhysics = VEHICLE_PHYSICS.gt_sports;
 
 // PWA Service Worker registration
 if ("serviceWorker" in navigator) {
@@ -177,6 +178,8 @@ const camera = new THREE.PerspectiveCamera(46, window.innerWidth / Math.max(wind
 const followCam = new FollowCameraController(camera);
 const worldRoad = new DynamicWorldRoad(scene);
 const spatialAnchor = new SpatialAnchorTracker();
+const skidMarks = new SkidMarkPool(scene, 220);
+const worldProps = new WorldPropsManager(scene);
 
 // Studio lighting matching indoor countertop daylight; keyLight follows vehicle in world space
 const hemi = new THREE.HemisphereLight(0xf6f8fb, 0x5c5b58, 1.08);
@@ -331,6 +334,7 @@ function getIdealTruckScale() {
 // =========================================================================
 const vehicleCache = new Map();
 let activeRig = null;
+let truckReady = false;
 
 function getOrBuildRig(id) {
   if (vehicleCache.has(id)) return vehicleCache.get(id);
@@ -362,10 +366,12 @@ function setActiveVehicle(id, colorHex = state.colorHex) {
 
   if (activeRig && activeRig !== rig) activeRig.root.visible = false;
   activeRig = rig;
+  activePhysics = VEHICLE_PHYSICS[targetId] || VEHICLE_PHYSICS.gt_sports;
+  if (truckReady) truck.applyPhysics(activePhysics);
   activeRig.applyColor(state.colorHex);
   activeRig.setLights(state.lightsOn);
   activeRig.root.visible = state.mode === "truck" || state.mode === "transform";
-  syncTruckMesh(1, 1);
+  if (truckReady) syncTruckMesh(1, 1);
   renderGarageSelection();
 }
 
@@ -412,7 +418,8 @@ function buildGarageUI() {
       btn.type = "button";
       btn.className = "veh-card";
       btn.dataset.vid = v.id;
-      btn.innerHTML = `<span class="veh-name">${v.name}</span><span class="veh-desc">${v.desc}</span>`;
+      const pInfo = VEHICLE_PHYSICS[v.id];
+      btn.innerHTML = `<span class="veh-name">${v.name}</span><span class="veh-desc">${pInfo ? pInfo.label : v.desc}</span>`;
       btn.addEventListener("click", () => {
         setActiveVehicle(v.id, state.colorHex);
         if (navigator.vibrate) try { navigator.vibrate(10); } catch (_e) {}
@@ -603,6 +610,46 @@ const soundEngine = {
     osc.stop(t + 0.22);
   },
 
+  playBoost() {
+    this.unlock();
+    if (!this.ctx || !state.soundOn) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(220, t);
+    osc.frequency.exponentialRampToValueAtTime(760, t + 0.28);
+    g.gain.setValueAtTime(0.11, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.34);
+    const flt = ctx.createBiquadFilter();
+    flt.type = "lowpass";
+    flt.frequency.value = 1800;
+    osc.connect(flt);
+    flt.connect(g);
+    g.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.36);
+  },
+
+  playConeHit() {
+    this.unlock();
+    if (!this.ctx || !state.soundOn) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(310, t);
+    osc.frequency.exponentialRampToValueAtTime(115, t + 0.09);
+    g.gain.setValueAtTime(0.16, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.11);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.12);
+  },
+
   playCrash(light = false) {
     this.unlock();
     if (!this.ctx || !state.soundOn) return;
@@ -690,11 +737,22 @@ const truck = {
   steerTarget: 0,
   steerSmooth: 0,
   accelNow: 0,
+  rampPitch: 0,
   driftFactor: 0,
   isDrifting: false,
   distance: 0,
   wheelAngles: [0, 0, 0, 0],
   springs: [new SpringCorner(), new SpringCorner(), new SpringCorner(), new SpringCorner()],
+
+  applyPhysics(p) {
+    this.maxSpeed = p.maxSpeed;
+    this.accel = p.accel;
+    this.brake = p.brake;
+    for (const s of this.springs) {
+      s.k = p.suspensionK;
+      s.c = p.suspensionC;
+    }
+  },
 
   reset(x, z, heading, scale) {
     this.x = x;
@@ -708,11 +766,13 @@ const truck = {
     this.steerTarget = 0;
     this.steerSmooth = 0;
     this.accelNow = 0;
+    this.rampPitch = 0;
     this.driftFactor = 0;
     this.isDrifting = false;
     this.distance = 0;
     this.wheelAngles = [0, 0, 0, 0];
     this.springs.forEach((s) => { s.pos = 0; s.vel = 0; });
+    this.applyPhysics(activePhysics);
   },
 
   forwardVec() {
@@ -722,7 +782,8 @@ const truck = {
     return { x: Math.cos(this.heading), z: -Math.sin(this.heading) };
   },
   drive(boost = false) {
-    const mult = (GEAR_MULT[state.speedLevel] || 1) * (boost ? 1.42 : 1.0);
+    const padBoost = state.boostPadTimer > 0 ? 1.38 : 1.0;
+    const mult = (GEAR_MULT[state.speedLevel] || 1) * (boost ? 1.42 : 1.0) * padBoost;
     this.targetSpeed = this.maxSpeed * mult;
   },
   reverse() {
@@ -732,12 +793,11 @@ const truck = {
   stop() {
     this.targetSpeed = 0;
   },
-  jump() {
-    if (this.y > 0.08) return; // already airborne
-    this.vy = JUMP_IMPULSE;
-    // Slight front lift impulse on takeoff
-    this.springs[0].vel += 1.8;
-    this.springs[1].vel += 1.8;
+  jump(impulseOverride = null) {
+    if (this.y > 0.14 && !impulseOverride) return;
+    this.vy = impulseOverride || activePhysics.jumpImpulse;
+    this.springs[0].vel += 1.9;
+    this.springs[1].vel += 1.9;
     soundEngine.playJump();
     if (navigator.vibrate) try { navigator.vibrate(16); } catch (_e) {}
     if (Math.abs(this.speed) < 3.5) this.speed = Math.max(this.speed, 4.5);
@@ -760,42 +820,62 @@ const truck = {
     }
     this.accelNow = (this.speed - prevSpeed) / Math.max(dt, 1e-4);
 
-    // Ramp Jump vertical arc (gravity + soft landing squash + dust puff)
-    const wasAirborne = this.y > 0.001;
-    if (wasAirborne || this.vy > 0) {
-      this.vy -= GRAVITY * dt;
+    // Check 3D Jump Ramp slope & auto-launch off the lip!
+    const rampInfo = worldProps.sampleRamp(this.x, this.z);
+    const groundH = rampInfo.height;
+    let airborne = false;
+
+    if (this.vy > 0 || this.y > groundH + 0.08) {
+      airborne = true;
+      this.vy -= activePhysics.gravity * dt;
       this.y += this.vy * dt;
-      if (this.y <= 0) {
-        this.y = 0;
+      this.rampPitch *= Math.max(0, 1 - dt * 4);
+      if (this.y <= groundH) {
+        this.y = groundH;
         const impact = Math.abs(this.vy);
         this.vy = 0;
-        // Landing suspension compression across all 4 corners
-        for (const s of this.springs) s.vel -= Math.min(4.2, impact * 0.36);
+        for (const s of this.springs) s.vel -= Math.min(4.6, impact * 0.38);
         const f = this.forwardVec();
         const r = this.rightVec();
-        for (const sx of [-1.2, 1.2]) {
-          emitDust(this.x + r.x * sx * this.scale, this.z + r.z * sx * this.scale, -f.x * 0.8, -f.z * 0.8, this.scale * 1.45);
-          emitDust(this.x - f.x * 1.2 * this.scale + r.x * sx * this.scale, this.z - f.z * 1.2 * this.scale + r.z * sx * this.scale, 0, 0, this.scale * 1.2);
+        const tw = activePhysics.trackWidth * this.scale;
+        for (const sx of [-tw, tw]) {
+          emitDust(this.x + r.x * sx, this.z + r.z * sx, -f.x * 0.8, -f.z * 0.8, this.scale * 1.4);
+          if (groundH < 0.05 && impact > 4.2) {
+            skidMarks.stamp(this.x - f.x * activePhysics.rearZ * this.scale + r.x * sx, this.z - f.z * activePhysics.rearZ * this.scale + r.z * sx, this.heading, this.scale, 0.5);
+          }
         }
         if (impact > 4.0) triggerImpact("Landing!", true);
       }
+    } else {
+      // Grounded on flat floor OR smoothly riding up a 3D Jump Ramp
+      this.y = groundH;
+      this.rampPitch += (rampInfo.pitch - this.rampPitch) * Math.min(1, dt * 14);
+      if (rampInfo.onRamp && rampInfo.onRamp.t >= 0.78 && Math.abs(this.speed) >= 4.2 && rampInfo.onRamp.ramp.cooldown <= 0) {
+        rampInfo.onRamp.ramp.cooldown = 0.9;
+        const launchVy = Math.max(activePhysics.jumpImpulse * 0.82, Math.abs(this.speed) * 0.92);
+        this.jump(launchVy);
+        const sp = tableToScreen(this.x, this.z, this.y + 0.8);
+        sketch.emitRingSparks(sp.x, sp.y, 24, 24);
+        state.coachAutoHideAt = performance.now() + 1400;
+        if (coachText) coachText.textContent = "RAMP JUMP!";
+        if (coachBar) coachBar.className = "";
+        airborne = true;
+      }
     }
 
-    // Steering ramp & handbrake drift
+    // Steering ramp & vehicle-tuned handbrake drift
     const sRate = Math.abs(this.steerTarget) > Math.abs(this.steerSmooth) ? 9.5 : 11.5;
     const diff = this.steerTarget - this.steerSmooth;
     const stepS = sRate * dt;
     this.steerSmooth = Math.abs(diff) <= stepS ? this.steerTarget : this.steerSmooth + Math.sign(diff) * stepS;
 
-    const airborne = this.y > 0.1;
     const drifting = !airborne && handbrake && Math.abs(this.speed) > 2.0 && Math.abs(this.steerSmooth) > 0.22;
     this.isDrifting = drifting;
     this.driftFactor += ((drifting ? 1 : 0) - this.driftFactor) * Math.min(1, dt * 8);
 
-    // 360-degree carving & smooth pivot turn from standstill
     const speedNorm = Math.min(1, Math.abs(this.speed) / 14);
-    const maxSteerDeg = (drifting ? 40 : 34) * (1 - 0.14 * speedNorm);
-    const wheelbase = Math.max(2.2, WHEELBASE_UNITS * this.scale * 0.85);
+    const maxSteerDeg = (drifting ? activePhysics.steerMaxDeg + 6 : activePhysics.steerMaxDeg) * (1 - 0.14 * speedNorm);
+    const wheelbase = Math.max(2.1, activePhysics.wheelbase * this.scale * 0.85);
     const steerAng = (maxSteerDeg * Math.PI / 180) * this.steerSmooth;
     if (!airborne) {
       if (Math.abs(this.speed) > 0.15) {
@@ -808,21 +888,21 @@ const truck = {
 
     const f = this.forwardVec();
     const r = this.rightVec();
-    const slipLat = drifting ? -this.steerSmooth * this.speed * 0.26 : 0;
+    const slipLat = drifting ? -this.steerSmooth * this.speed * activePhysics.driftSlip : 0;
 
-    // OPEN WORLD: No viewport edge wall clamping! Drive endlessly in any direction.
+    // OPEN WORLD: No viewport edge wall clamping!
     const nx = this.x + (f.x * this.speed + r.x * slipLat) * dt;
     const nz = this.z + (f.z * this.speed + r.z * slipLat) * dt;
     this.distance += Math.hypot(nx - this.x, nz - this.z);
     this.x = nx;
     this.z = nz;
 
-    // Wheel spin matched to ground distance traveled
-    const radiusWorld = Math.max(0.1, WHEEL_RADIUS_UNITS * this.scale);
+    // Wheel spin matched to active vehicle's exact tire radius
+    const radiusWorld = Math.max(0.1, activePhysics.wheelRadius * this.scale);
     const dAng = (this.speed * dt) / radiusWorld;
     for (let i = 0; i < 4; i++) this.wheelAngles[i] += dAng;
 
-    // Suspension response (bumps + acceleration squat / brake dive + corner roll)
+    // Active suspension with per-vehicle body-roll tuning
     const speedRatio = Math.abs(this.speed) / Math.max(this.maxSpeed, 1);
     for (let i = 0; i < 4; i++) {
       const ph = this.distance * 0.9 + i * 1.7;
@@ -830,20 +910,41 @@ const truck = {
       this.springs[i].step(dt, 4.4 * bump * speedRatio);
     }
     const pitchPush = Math.max(-1, Math.min(1, this.accelNow / 14)) * 0.032;
-    const rollPush = this.steerSmooth * Math.min(1.2, speedRatio) * 0.036;
+    const rollPush = this.steerSmooth * Math.min(1.25, speedRatio) * 0.038 * activePhysics.rollScale;
     this.springs[0].pos += (pitchPush - rollPush) * dt * 5;
     this.springs[1].pos += (pitchPush + rollPush) * dt * 5;
     this.springs[2].pos += (-pitchPush - rollPush) * dt * 5;
     this.springs[3].pos += (-pitchPush + rollPush) * dt * 5;
 
-    // Rear wheel dust / tire smoke (grounded only)
-    const smokeProb = drifting ? 0.95 : Math.min(0.6, speedRatio * dt * 26);
+    // Tire skid marks on ground during drifting, hard braking, or hard electric launch
+    const hardBraking = !airborne && handbrake && Math.abs(this.speed) > 2.4;
+    const hardLaunch = !airborne && this.accelNow > 12.5 && Math.abs(this.speed) < 6.5;
+    if (!airborne && groundH < 0.05 && (drifting || hardBraking || hardLaunch) && this.distance - state.lastSkidDist >= 0.42) {
+      state.lastSkidDist = this.distance;
+      const tw = activePhysics.trackWidth * this.scale;
+      const rz = activePhysics.rearZ * this.scale;
+      const op = drifting ? 0.46 : hardBraking ? 0.38 : 0.24;
+      for (const sx of [-tw, tw]) {
+        skidMarks.stamp(
+          this.x - f.x * rz + r.x * sx,
+          this.z - f.z * rz + r.z * sx,
+          this.heading,
+          this.scale,
+          op
+        );
+      }
+    }
+
+    // Rear wheel dust / tire smoke (extra dense on Boost Pad or Drift!)
+    const smokeProb = drifting ? 0.95 : state.boostPadTimer > 0 ? 0.8 : Math.min(0.6, speedRatio * dt * 26);
     if (!airborne && Math.abs(this.speed) > 1.6 && Math.random() < smokeProb) {
       const s = this.scale;
-      for (const sx of [-1, 1]) {
+      const tw = activePhysics.trackWidth * s;
+      const rz = activePhysics.rearZ * s;
+      for (const sx of [-tw, tw]) {
         emitDust(
-          this.x - f.x * 1.5 * s + r.x * sx * 1.3 * s,
-          this.z - f.z * 1.5 * s + r.z * sx * 1.3 * s,
+          this.x - f.x * rz + r.x * sx,
+          this.z - f.z * rz + r.z * sx,
           -f.x * this.speed * 0.16 + (drifting ? -r.x * this.steerSmooth * 1.4 : 0),
           -f.z * this.speed * 0.16 + (drifting ? -r.z * this.steerSmooth * 1.4 : 0),
           drifting ? s * 1.25 : s * 0.95
@@ -852,6 +953,8 @@ const truck = {
     }
   },
 };
+truckReady = true;
+truck.applyPhysics(activePhysics);
 
 function syncTruckMesh(_alpha = 1, extraScale = 1) {
   if (!activeRig) return;
@@ -869,8 +972,8 @@ function syncTruckMesh(_alpha = 1, extraScale = 1) {
     const right = (sp[1].pos + sp[3].pos) / 2;
     const airPitch = truck.y > 0.02 ? Math.max(-0.28, Math.min(0.32, truck.vy * 0.026)) : 0;
     activeRig.bodyGroup.position.y = bob;
-    activeRig.bodyGroup.rotation.x = Math.atan2(front - rear, WHEELBASE_UNITS) + airPitch;
-    activeRig.bodyGroup.rotation.z = Math.atan2(left - right, WHEELBASE_UNITS);
+    activeRig.bodyGroup.rotation.x = Math.atan2(front - rear, activePhysics.wheelbase) + airPitch + truck.rampPitch;
+    activeRig.bodyGroup.rotation.z = Math.atan2(left - right, activePhysics.wheelbase);
   }
   for (let i = 0; i < activeRig.wheels.length; i++) {
     const w = activeRig.wheels[i];
@@ -1216,6 +1319,11 @@ function beginWorldSession(wx, wz, heading, scale, fromTransform = false) {
   followCam.snapTo(wx, wz);
   worldRoad.setVisible(state.roadOn);
   worldRoad.resetAt(wx, wz, heading);
+  worldProps.setVisible(true);
+  worldProps.resetAt(wx, wz, heading);
+  skidMarks.clear();
+  state.lastSkidDist = 0;
+  state.boostPadTimer = 0;
   syncTruckMesh(1, fromTransform ? 0.5 : 1);
   if (state.camActive) {
     const sp = tableToScreen(wx, wz, 0);
@@ -1241,7 +1349,7 @@ function triggerTruckTransform(w1, w2, facing) {
   const dirZ = dist > 0.2 ? (facing * dz) / dist : 0;
   const heading = Math.atan2(-dirX, -dirZ);
   const ideal = getIdealTruckScale();
-  const rawScale = dist > 0.4 ? dist / WHEELBASE_UNITS : ideal;
+  const rawScale = dist > 0.4 ? dist / activePhysics.wheelbase : ideal;
   const scale = Math.max(ideal * 0.72, Math.min(ideal * 1.18, rawScale));
 
   const burstPts = [];
@@ -1274,6 +1382,9 @@ function resetToDrawMode() {
   document.body.classList.remove("spot-pick-mode");
   spatialAnchor.reset(followCam);
   worldRoad.clear();
+  worldProps.clear();
+  skidMarks.clear();
+  state.boostPadTimer = 0;
   coins.clear();
   soundEngine.setHorn(false);
   soundEngine.updateEngine(0, false, false, false);
@@ -1999,6 +2110,27 @@ function updateDriving(dt) {
   }
 
   truck.step(dt, coasting, handbrake);
+  if (state.boostPadTimer > 0) state.boostPadTimer = Math.max(0, state.boostPadTimer - dt);
+  worldProps.update(dt, truck, (evType, info) => {
+    if (evType === "boost") {
+      state.boostPadTimer = 1.25;
+      truck.speed = Math.max(truck.speed, truck.maxSpeed * 1.52);
+      truck.targetSpeed = Math.max(truck.targetSpeed, truck.maxSpeed * 1.38);
+      soundEngine.playBoost();
+      if (navigator.vibrate) try { navigator.vibrate(22); } catch (_e) {}
+      const sp = tableToScreen(info.x, info.z, 0.5);
+      sketch.emitRingSparks(sp.x, sp.y, 26, 22);
+      state.coachAutoHideAt = performance.now() + 1400;
+      if (coachText) coachText.textContent = "BOOST PAD!";
+      if (coachBar) coachBar.className = "";
+    } else if (evType === "cone") {
+      soundEngine.playConeHit();
+      followCam.shakeAmt = Math.max(followCam.shakeAmt, 0.24);
+      truck.speed *= 0.94;
+      for (const s of truck.springs) s.vel += (Math.random() - 0.5) * 1.8;
+      if (navigator.vibrate) try { navigator.vibrate(14); } catch (_e) {}
+    }
+  });
   syncTruckMesh(1, 1);
   worldRoad.update(truck);
 }
@@ -2378,7 +2510,8 @@ function loop(nowMs) {
   }
 
   coins.update(dt, nowMs / 1000);
-  soundEngine.updateEngine(truck.speed, truck.isDrifting, state.driveKeys.boost, state.mode === "truck");
+  soundEngine.updateEngine(truck.speed, truck.isDrifting, state.driveKeys.boost || state.boostPadTimer > 0, state.mode === "truck");
+  skidMarks.update(dt);
   updateDust(dt);
   renderOverlay(dt, nowMs / 1000);
   renderer.render(scene, camera);

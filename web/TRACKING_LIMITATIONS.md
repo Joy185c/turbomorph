@@ -16,8 +16,9 @@ This browser application runs entirely client-side using a **standard monocular 
 - The WebGL render and physics loop runs at your display's native `requestAnimationFrame` rate (up to **120 Hz / 144 Hz** on supported screens).
 - Most phone camera sensors capture video at **30–60 FPS**, and optional MediaPipe hand tracking runs asynchronously at ~30 Hz to keep the 3D scene fluid.
 
-## 4. Physical Occlusion
-- Real-world objects (like a coffee mug or a hand passing directly in front of the car) are not depth-occluded behind the 3D mesh on a single RGB webcam feed.
+## 4. Physical Occlusion & Collisions
+- Real-world objects (like a coffee mug or a hand passing directly in front of the car) are not depth-occluded behind the 3D mesh on a single RGB webcam feed, and room furniture has no 3D collision mesh.
+- **Virtual 3D world props** (Jump Ramps, Boost Pads, and knockable Traffic Cones) **do** have real-time slope/height physics, impulse knockback, gravity bounce, and tire skid marks on the `Y = 0` plane.
 - Optional **Obstacle Alert** uses color/variance difference against the floor baseline and is kept **off by default** so it never interrupts normal driving.
 
 ## Best Results
