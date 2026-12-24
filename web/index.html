@@ -3,10 +3,10 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <meta name="theme-color" content="#0e1013">
+  <meta name="theme-color" content="#0c0e12">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
-  <title>TURBO AR — Draw & Drive 3D Monster Truck</title>
+  <title>TURBOMORPH — AR 3D Racing Garage</title>
   <link rel="manifest" href="./manifest.json">
   <link rel="icon" type="image/svg+xml" href="./icon.svg">
   <link rel="stylesheet" href="./styles.css">
@@ -20,226 +20,241 @@
   </script>
 </head>
 <body>
-  <!-- Live Camera + Fallback Countertop + AR Road + 3D Truck + Drawing Canvas -->
+  <!-- Live Camera + Fallback Surface + 3D World + Drawing Canvas -->
   <video id="camVideo" autoplay playsinline muted></video>
   <canvas id="fallbackTable"></canvas>
-  <canvas id="roadCanvas"></canvas>
   <canvas id="glCanvas"></canvas>
   <canvas id="drawCanvas"></canvas>
+  <div id="crashFlash"></div>
 
-  <!-- One-Tap Start Gate -->
+  <!-- One-Tap Launch Gate -->
   <div id="startGate">
     <div class="gate-card">
-      <div class="gate-title">TURBO AR</div>
-      <div class="gate-sub">Draw two circles for wheels and a car body on any real surface to spawn and drive a 3D Monster Truck. Runs up to 120 Hz directly on your device.</div>
+      <div class="gate-title">TURBOMORPH</div>
+      <div class="gate-sub">Draw a car on your countertop or pick from 5 3D vehicles, collect floating coins, and race freely with a dynamic follow camera.</div>
       <div class="gate-actions">
-        <button id="btnStartCam" class="primary" type="button" style="min-height:48px;font-size:15px">Start AR Camera</button>
-        <button id="btnStartDemo" class="ghost" type="button">Try Without Camera</button>
+        <button id="btnStartCam" class="gate-primary" type="button">Start AR Camera</button>
+        <button id="btnStartDemo" class="gate-ghost" type="button">Play Without Camera</button>
       </div>
     </div>
   </div>
 
-  <!-- Crash Vignette Flash (subtle visual feedback on impact) -->
-  <div id="crashFlash"></div>
-
-  <!-- Top HUD: Premium Minimal Racing Strip -->
+  <!-- Top Minimal Circular HUD (Reference-Inspired) -->
   <div class="top-hud">
     <div class="hud-group">
-      <div class="status-chip telemetry-chip">
-        <span id="statusDot" class="brand-dot"></span>
-        <div class="speed-cluster">
-          <span id="speedBox" class="speed-num">0</span>
-          <span class="speed-unit">KM/H</span>
-        </div>
-        <span class="divider"></span>
-        <div class="coin-chip" title="Coins Collected (+10 each)">
-          <span class="coin-dot"></span>
-          <span id="scoreBox" class="coin-num">0</span>
-        </div>
-        <span class="divider hz-divider"></span>
-        <span id="hzBox" class="hz-pill">-- HZ</span>
+      <button id="btnBackDraw" class="circle-btn" type="button" title="New Drawing" aria-label="New Drawing">
+        <svg class="ic" viewBox="0 0 24 24"><line x1="9" y1="6" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="18"/></svg>
+      </button>
+      <button id="btnGarage" class="circle-btn" type="button" title="Garage (5 Cars & Colors)" aria-label="Garage">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M5 17H3v-5l2-5h14l2 5v5h-2"/><circle cx="7.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="17.5" r="2.5"/></svg>
+      </button>
+      <button id="btnSpotPin" class="circle-btn" type="button" title="Pin Floor Spot" aria-label="Pin Floor Spot" style="display:none">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
+      </button>
+      <div class="coin-pill" title="Coins (+10 pts each)">
+        <span class="coin-dot"></span>
+        <span id="scoreBox">0</span>
       </div>
     </div>
 
     <div class="hud-group">
-      <button id="btnAudio" class="glass-btn icon-only toggled" type="button" title="Sound On/Off" aria-label="Toggle Sound">
-        <svg id="icSoundOn" class="ic" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
-        <svg id="icSoundOff" class="ic" viewBox="0 0 24 24" style="display:none"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+      <button id="btnJump" class="circle-btn jump-btn" type="button" title="Ramp Jump" aria-label="Ramp Jump" style="display:none">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M3 19h18L19 7z" fill="currentColor" stroke="none" opacity="0.25"/><path d="M3 19L19 7v12H3z"/></svg>
       </button>
-      <button id="btnSpotPin" class="glass-btn" type="button" title="Tap a floor spot to pin truck" style="display:none">
-        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
-        <span class="btn-lbl-sm">Pin</span>
+      <button id="btnAudio" class="circle-btn toggled" type="button" title="Sound" aria-label="Toggle Sound">
+        <svg id="icSoundOn" class="ic" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+        <svg id="icSoundOff" class="ic" viewBox="0 0 24 24" style="display:none"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="22" y1="9" x2="16" y2="15"/><line x1="16" y1="9" x2="22" y2="15"/></svg>
       </button>
-      <button id="btnPaint" class="glass-btn" type="button" title="Switch Truck Paint">
-        <span id="paintDot" class="paint-dot"></span>
-        <span id="paintText">Yellow</span>
-      </button>
-      <button id="btnFlipCam" class="glass-btn icon-only" type="button" title="Switch Camera">
+      <button id="btnFlipCam" class="circle-btn" type="button" title="Flip Camera" aria-label="Flip Camera">
         <svg class="ic" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
       </button>
-      <button id="btnMenu" class="glass-btn icon-only" type="button" title="Settings">
+      <button id="btnMenu" class="circle-btn" type="button" title="Settings" aria-label="Settings">
         <svg class="ic" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
       </button>
     </div>
   </div>
 
-  <!-- Tiny Non-Blocking Toast / Alert Pill (auto-dismisses quickly) -->
+  <!-- Tiny Non-Blocking Floating Status Pill -->
   <div id="advisorWrap">
     <div id="coachBar" role="status" aria-live="polite">
-      <span id="coachDot" class="coach-dot"></span>
-      <span id="coachText">Draw a circle for Wheel 1</span>
+      <span class="coach-dot"></span>
+      <span id="coachText">Draw Wheel 1</span>
       <button id="btnSmartEvade" type="button">Bypass</button>
     </div>
   </div>
 
-  <!-- Bottom Drawing Dock -->
+  <!-- Bottom Drawing Mode Dock -->
   <div id="drawDock">
     <div class="steps-row">
-      <span id="sp1" class="step-pill now">1. Wheel 1</span>
+      <span id="sp1" class="step-pill now">1. Wheel</span>
       <span>·</span>
-      <span id="sp2" class="step-pill">2. Wheel 2</span>
+      <span id="sp2" class="step-pill">2. Wheel</span>
       <span>·</span>
-      <span id="sp3" class="step-pill">3. Car Body</span>
+      <span id="sp3" class="step-pill">3. Body</span>
     </div>
     <div class="dock-btns">
-      <button id="btnUndo" type="button">
-        <svg class="ic" viewBox="0 0 24 24"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>
-        <span>Undo</span>
-      </button>
-      <button id="btnClear" type="button">
-        <svg class="ic" viewBox="0 0 24 24"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/></svg>
-        <span>Clear</span>
-      </button>
-      <button id="btnInstantTruck" class="primary" type="button">Instant Truck</button>
+      <button id="btnUndo" class="pill-btn" type="button">Undo</button>
+      <button id="btnClear" class="pill-btn" type="button">Clear</button>
+      <button id="btnInstantTruck" class="pill-btn accent" type="button">Spawn Car</button>
     </div>
   </div>
 
-  <!-- Bottom Video-Game Driving Cockpit -->
+  <!-- Signature Reference-Inspired Racing Cockpit (Bottom Edge Only!) -->
   <div id="rcHud">
-    <div class="cockpit-top">
-      <button id="btnHorn" class="horn-pill" type="button" aria-label="Car Horn">
-        <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
-        <span>HORN</span>
+    <!-- Left Outlined Steering Arrows -->
+    <div class="steer-zone">
+      <button class="wire-arrow" type="button" data-drive="left" aria-label="Steer Left">
+        <svg viewBox="0 0 88 72"><path d="M40 8 L8 36 L40 64 L40 48 L80 48 L80 24 L40 24 Z"/></svg>
       </button>
-      <button id="btnLights" class="toggled" type="button">LIGHTS</button>
-      <button id="btnCruise" type="button">AUTO</button>
-      <button id="btnRoadQuick" class="toggled" type="button">ROAD</button>
-      <button id="btnHandQuick" type="button">HAND RC</button>
-      <button id="btnNewCar" type="button">+ NEW</button>
+      <button class="wire-arrow" type="button" data-drive="right" aria-label="Steer Right">
+        <svg viewBox="0 0 88 72"><path d="M48 8 L80 36 L48 64 L48 48 L8 48 L8 24 L48 24 Z"/></svg>
+      </button>
     </div>
 
-    <div class="cockpit-main">
-      <!-- Left Side: Smooth Steering -->
-      <div class="rc-cluster steer-cluster">
-        <button class="rc-steer" type="button" data-drive="left" aria-label="Steer Left">
-          <svg class="ic" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
-        </button>
-        <button class="rc-steer" type="button" data-drive="right" aria-label="Steer Right">
-          <svg class="ic" viewBox="0 0 24 24"><polyline points="9 18 15 12 9 6"/></svg>
-        </button>
+    <!-- Bottom-Center Semi-Circular RPM / Speed Arc Gauge + Quick Mini Pills -->
+    <div class="gauge-zone">
+      <div class="gauge-wrap">
+        <svg id="rpmArc" viewBox="0 0 220 112" aria-hidden="true">
+          <path class="arc-bg" d="M 22 102 A 88 88 0 0 1 198 102"/>
+          <path id="arcFill" class="arc-fg" d="M 22 102 A 88 88 0 0 1 198 102"/>
+        </svg>
+        <div class="gauge-center">
+          <span id="speedBox" class="gauge-num">0</span>
+          <span class="gauge-unit">KM/H</span>
+        </div>
       </div>
+      <div class="mini-row">
+        <button id="btnSpeedDown" class="mini-pill" type="button" aria-label="Gear Down">−</button>
+        <span id="gearLabel" class="gear-txt">G2</span>
+        <button id="btnSpeedUp" class="mini-pill" type="button" aria-label="Gear Up">+</button>
+        <button id="btnHorn" class="mini-pill horn-mini" type="button" aria-label="Horn">HORN</button>
+        <button id="btnReverse" class="mini-pill" type="button" data-drive="reverse" aria-label="Reverse">REV</button>
+        <button id="btnLights" class="mini-pill toggled" type="button" aria-label="Lights">LED</button>
+      </div>
+    </div>
 
-      <!-- Right Side: Unified Functional Drive Pod (Speed -/+, Forward, Boost, Brake, Reverse) -->
-      <div class="drive-pod" aria-label="Car Driving Controls">
-        <div class="pod-speed-row">
-          <button id="btnSpeedDown" class="pod-mini" type="button" aria-label="Speed Down">−</button>
-          <span id="gearLabel">SPD 2/4</span>
-          <button id="btnSpeedUp" class="pod-mini" type="button" aria-label="Speed Up">+</button>
-        </div>
-        <div class="pod-grid">
-          <button class="rc-pedal primary" type="button" data-drive="drive" aria-label="Drive Forward">
-            <svg class="ic" viewBox="0 0 24 24"><polyline points="18 15 12 9 6 15"/></svg>
-            <span>FWD</span>
-          </button>
-          <button class="rc-pedal boost-btn" type="button" data-drive="boost" aria-label="Turbo Boost">
-            <svg class="ic" viewBox="0 0 24 24"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>
-            <span>BOOST</span>
-          </button>
-          <button class="rc-pedal" type="button" data-drive="reverse" aria-label="Reverse Backward">
-            <svg class="ic" viewBox="0 0 24 24"><polyline points="6 9 12 15 18 9"/></svg>
-            <span>BACK</span>
-          </button>
-          <button class="rc-pedal brake-btn" type="button" data-drive="brake" aria-label="Brake Stop">
-            <svg class="ic" viewBox="0 0 24 24"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>
-            <span>BRAKE</span>
-          </button>
-        </div>
+    <!-- Right Realistic Outlined Racing Pedals (TURBO + BRAKE + Tall GAS) -->
+    <div class="pedal-zone">
+      <div class="pedal-col">
+        <button class="wire-pedal turbo-pedal" type="button" data-drive="boost" aria-label="Turbo Boost">
+          <svg viewBox="0 0 90 52">
+            <path class="p-outline" d="M8 10 H82 L72 44 H18 Z"/>
+            <rect class="p-grip" x="2" y="13" width="6" height="8" rx="1"/>
+            <rect class="p-grip" x="82" y="13" width="6" height="8" rx="1"/>
+            <text x="45" y="32" text-anchor="middle" class="p-text">TURBO</text>
+          </svg>
+        </button>
+        <button class="wire-pedal brake-pedal" type="button" data-drive="brake" aria-label="Brake">
+          <svg viewBox="0 0 90 78">
+            <rect class="p-outline" x="6" y="4" width="78" height="70" rx="6"/>
+            <g class="p-holes">
+              <circle cx="24" cy="20" r="5"/><circle cx="38" cy="20" r="5"/><circle cx="52" cy="20" r="5"/><circle cx="66" cy="20" r="5"/>
+              <circle cx="24" cy="34" r="5"/><circle cx="38" cy="34" r="5"/><circle cx="52" cy="34" r="5"/><circle cx="66" cy="34" r="5"/>
+              <circle cx="24" cy="48" r="5"/><circle cx="38" cy="48" r="5"/><circle cx="52" cy="48" r="5"/><circle cx="66" cy="48" r="5"/>
+              <circle cx="24" cy="62" r="5"/><circle cx="38" cy="62" r="5"/><circle cx="52" cy="62" r="5"/><circle cx="66" cy="62" r="5"/>
+            </g>
+          </svg>
+        </button>
       </div>
+      <button class="wire-pedal gas-pedal" type="button" data-drive="drive" aria-label="Gas Forward">
+        <svg viewBox="0 0 70 156">
+          <rect class="p-outline" x="4" y="4" width="62" height="148" rx="8"/>
+          <g class="p-holes">
+            <circle cx="19" cy="22" r="4.5"/><circle cx="35" cy="22" r="4.5"/><circle cx="51" cy="22" r="4.5"/>
+            <circle cx="19" cy="36" r="4.5"/><circle cx="35" cy="36" r="4.5"/><circle cx="51" cy="36" r="4.5"/>
+            <circle cx="19" cy="50" r="4.5"/><circle cx="35" cy="50" r="4.5"/><circle cx="51" cy="50" r="4.5"/>
+            <circle cx="19" cy="64" r="4.5"/><circle cx="35" cy="64" r="4.5"/><circle cx="51" cy="64" r="4.5"/>
+            <circle cx="19" cy="78" r="4.5"/><circle cx="35" cy="78" r="4.5"/><circle cx="51" cy="78" r="4.5"/>
+            <circle cx="19" cy="92" r="4.5"/><circle cx="35" cy="92" r="4.5"/><circle cx="51" cy="92" r="4.5"/>
+            <circle cx="25" cy="108" r="4.5"/><circle cx="45" cy="108" r="4.5"/>
+            <circle cx="25" cy="122" r="4.5"/><circle cx="45" cy="122" r="4.5"/>
+            <circle cx="25" cy="136" r="4.5"/><circle cx="45" cy="136" r="4.5"/>
+          </g>
+        </svg>
+      </button>
     </div>
   </div>
 
-  <!-- Slide-Up Settings Sheet -->
+  <!-- Garage Drawer: 5 3D Vehicles + 8 Max Metallic Colors -->
+  <div id="garageBackdrop"></div>
+  <div id="garageSheet" role="dialog" aria-label="Vehicle Garage">
+    <div class="sheet-head">
+      <span class="sheet-title">Garage · 5 Vehicles</span>
+      <button id="btnCloseGarage" class="circle-btn sm" type="button" aria-label="Close Garage">
+        <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+      </button>
+    </div>
+    <div id="vehicleGrid" class="vehicle-grid"></div>
+    <div class="sec-label" style="margin-top:4px">Paint Color (8 Max Finishes)</div>
+    <div id="colorGrid" class="color-grid"></div>
+  </div>
+
+  <!-- Settings Sheet -->
   <div id="sheetBackdrop"></div>
   <div id="sheet" role="dialog" aria-label="Settings">
     <div class="sheet-head">
-      <span class="sheet-title">Game & AR Settings</span>
-      <button id="btnCloseSheet" class="icon-only" type="button" aria-label="Close">
+      <span class="sheet-title">AR & Camera Settings</span>
+      <button id="btnCloseSheet" class="circle-btn sm" type="button" aria-label="Close">
         <svg class="ic" viewBox="0 0 24 24"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
       </button>
     </div>
 
     <div>
-      <div class="sec-label">Truck Size & Camera Source</div>
+      <div class="sec-label">Vehicle Size & Camera</div>
       <div class="size-row">
-        <button id="btnSizeDown" type="button">Smaller -</button>
+        <button id="btnSizeDown" class="pill-btn" type="button">Smaller -</button>
         <span id="sizeLabel">Auto</span>
-        <button id="btnSizeUp" type="button">Bigger +</button>
+        <button id="btnSizeUp" class="pill-btn" type="button">Bigger +</button>
       </div>
       <div class="seg-row-2" style="margin-top:8px">
-        <button id="btnBackCam" class="primary" type="button">Back Camera</button>
-        <button id="btnFrontCam" type="button">Front Camera</button>
+        <button id="btnBackCam" class="pill-btn accent" type="button">Back Camera</button>
+        <button id="btnFrontCam" class="pill-btn" type="button">Front Camera</button>
       </div>
     </div>
 
-    <div>
-      <div class="sec-label">Driving Assists</div>
-      <div class="toggle-list">
-        <div class="toggle-row">
-          <div>
-            <div>Floor Spot Anchor Lock</div>
-            <div class="toggle-sub">Tracks the selected floor spot so the truck stays grounded when you pan</div>
-          </div>
-          <button id="togAnchor" class="toggled" type="button">On</button>
+    <div class="toggle-list">
+      <div class="toggle-row">
+        <div>
+          <div>Dynamic 3D Road</div>
+          <div class="toggle-sub">Extends endless world-space lane segments ahead</div>
         </div>
-        <div class="toggle-row">
-          <div>
-            <div>Auto AR Road & Detour Lane</div>
-            <div class="toggle-sub">Shows projected path and green bypass curve on obstacles</div>
-          </div>
-          <button id="togRoad" class="toggled" type="button">On</button>
+        <button id="togRoad" class="pill-btn toggled" type="button">On</button>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div>Spatial Floor Anchor</div>
+          <div class="toggle-sub">Smoothly stabilizes AR view during camera pans</div>
         </div>
-        <div class="toggle-row">
-          <div>
-            <div>Obstacle Alert & Detour</div>
-            <div class="toggle-sub">Shows a brief non-blocking alert & green path (never freezes FWD)</div>
-          </div>
-          <button id="togObstacle" type="button">Off</button>
+        <button id="togAnchor" class="pill-btn toggled" type="button">On</button>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div>Obstacle Alert</div>
+          <div class="toggle-sub">Non-blocking alert pill & detour line</div>
         </div>
-        <div class="toggle-row">
-          <div>
-            <div>Voice Guidance</div>
-            <div class="toggle-sub">Speaks detour side aloud when Obstacle Alert is On</div>
-          </div>
-          <button id="togVoice" type="button">Off</button>
+        <button id="togObstacle" class="pill-btn" type="button">Off</button>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div>Hand Tracking AI</div>
+          <div class="toggle-sub">Air finger drawing & gesture steering (MediaPipe)</div>
         </div>
-        <div class="toggle-row">
-          <div>
-            <div>Hand Tracking (Air Draw & RC)</div>
-            <div class="toggle-sub">Uses MediaPipe JS on your device to draw & steer in mid-air</div>
-          </div>
-          <button id="togHand" type="button">Off</button>
+        <button id="togHand" class="pill-btn" type="button">Off</button>
+      </div>
+      <div class="toggle-row">
+        <div>
+          <div>Auto Cruise Drive</div>
+          <div class="toggle-sub">Hands-free cruising along the road</div>
         </div>
+        <button id="btnCruise" class="pill-btn" type="button">Off</button>
       </div>
     </div>
 
-    <div>
-      <div class="sec-label">Live Telemetry</div>
-      <div class="telemetry-grid">
-        <div class="stat-card"><div class="stat-k">Score / Best</div><div class="stat-v" id="stScore">0 / 0</div></div>
-        <div class="stat-card"><div class="stat-k">Refresh Rate</div><div class="stat-v" id="stFps">-- Hz</div></div>
-        <div class="stat-card"><div class="stat-k">Camera</div><div class="stat-v" id="stCam">Idle</div></div>
-        <div class="stat-card"><div class="stat-k">Hand AI</div><div class="stat-v" id="stHand">Off</div></div>
-      </div>
+    <div class="telemetry-grid">
+      <div class="stat-card"><div class="stat-k">Score / Best</div><div class="stat-v" id="stScore">0 / 0</div></div>
+      <div class="stat-card"><div class="stat-k">Refresh Rate</div><div class="stat-v" id="stFps">-- Hz</div></div>
+      <div class="stat-card"><div class="stat-k">World Pos</div><div class="stat-v" id="stWorld">0, 0</div></div>
+      <div class="stat-card"><div class="stat-k">Anchor Lock</div><div class="stat-v" id="stAnchor">Ready</div></div>
     </div>
   </div>
 

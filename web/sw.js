@@ -1,9 +1,11 @@
-const CACHE_NAME = "turbo-ar-v7";
+const CACHE_NAME = "turbo-ar-v8";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
   "./styles.css",
   "./app.js",
+  "./world_system.js",
+  "./vehicles.js",
   "./manifest.json",
   "./icon.svg",
   "./assets/monster_truck.glb",
