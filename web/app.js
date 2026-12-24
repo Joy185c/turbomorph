@@ -42,8 +42,8 @@ const state = {
   mode: "draw",          // "draw" | "transform" | "truck"
   paint: "yellow",       // "yellow" | "red"
   roadOn: true,
-  obsOn: true,
-  voiceOn: true,
+  obsOn: false,
+  voiceOn: false,
   handOn: false,
   handStatus: "Off",
   cruiseOn: false,
@@ -53,6 +53,8 @@ const state = {
   spotPickMode: false,   // tap camera floor to relocate & pin truck
   isLandscape: false,    // auto-detected phone orientation
   coachAutoHideAt: 0,    // timestamp (ms) when idle coach pill fades out
+  obsToastUntil: 0,      // brief obstacle toast timer (auto-dismisses after 2.2s)
+  obsCooldownUntil: 0,   // prevent repeated nagging obstacle popups
   fpsSmooth: 60,
   lastFrameTime: performance.now(),
   obsTickTime: 0,
@@ -476,9 +478,9 @@ const truck = {
   scale: 1.45,
   speed: 0,
   targetSpeed: 0,
-  maxSpeed: 7.5,
-  accel: 8.5,
-  brake: 14.0,
+  maxSpeed: 10.2,
+  accel: 14.5,
+  brake: 18.0,
   steerTarget: 0,
   steerSmooth: 0,
   accelNow: 0,
@@ -550,36 +552,37 @@ const truck = {
     this.steerSmooth = Math.abs(diff) <= stepS ? this.steerTarget : this.steerSmooth + Math.sign(diff) * stepS;
 
     // Handbrake drift while turning at speed
-    const drifting = handbrake && Math.abs(this.speed) > 2.2 && Math.abs(this.steerSmooth) > 0.25;
+    const drifting = handbrake && Math.abs(this.speed) > 2.0 && Math.abs(this.steerSmooth) > 0.22;
     this.isDrifting = drifting;
     this.driftFactor += ((drifting ? 1 : 0) - this.driftFactor) * Math.min(1, dt * 8);
 
-    const speedNorm = Math.min(1, Math.abs(this.speed) / 10);
-    const maxSteerDeg = (drifting ? 34 : 28) * (1 - 0.22 * speedNorm);
-    const wheelbase = WHEELBASE_UNITS * this.scale;
+    // Full 360-degree responsive steering (tight carving at speed + smooth pivot turn from standstill!)
+    const speedNorm = Math.min(1, Math.abs(this.speed) / 14);
+    const maxSteerDeg = (drifting ? 40 : 34) * (1 - 0.14 * speedNorm);
+    const wheelbase = Math.max(2.2, WHEELBASE_UNITS * this.scale * 0.85);
     const steerAng = (maxSteerDeg * Math.PI / 180) * this.steerSmooth;
-    if (Math.abs(this.speed) > 1e-4) {
-      const turnMult = drifting ? 1.55 : 1.0;
+    if (Math.abs(this.speed) > 0.15) {
+      const turnMult = drifting ? 1.65 : 1.18;
       this.heading += (this.speed / wheelbase) * Math.tan(steerAng) * turnMult * dt;
+    } else if (Math.abs(this.steerSmooth) > 0.2) {
+      // Smooth 360° pivot spin when holding Left/Right from a stop (like a real RC Monster Truck)
+      this.heading += this.steerSmooth * 2.1 * dt;
     }
 
     const f = this.forwardVec();
     const r = this.rightVec();
-    const slipLat = drifting ? -this.steerSmooth * this.speed * 0.28 : 0;
+    const slipLat = drifting ? -this.steerSmooth * this.speed * 0.26 : 0;
     let nx = this.x + (f.x * this.speed + r.x * slipLat) * dt;
     let nz = this.z + (f.z * this.speed + r.z * slipLat) * dt;
 
-    // Keep truck comfortably inside visible floor area (adjusted to current camera anchor offset)
-    const padX = (state.isLandscape ? 17.5 : 12.5) + Math.abs(camAnchorSmooth.x);
-    const minZ = -19.5;
-    const maxZ = 6.5;
-    if (nx < camAnchorSmooth.x - padX || nx > camAnchorSmooth.x + padX || nz < minZ || nz > maxZ) {
-      nx = Math.max(camAnchorSmooth.x - padX, Math.min(camAnchorSmooth.x + padX, nx));
-      nz = Math.max(minZ, Math.min(maxZ, nz));
-      this.speed = 0;
-      this.targetSpeed = 0;
-      state.cruiseOn = false;
-    }
+    // Generous open driving arena with smooth camera-follow clamp (NEVER freezes speed to 0!)
+    const padX = state.isLandscape ? 22.0 : 16.0;
+    const minZ = -21.0;
+    const maxZ = 8.0;
+    if (nx < camAnchorSmooth.x - padX) nx = camAnchorSmooth.x - padX;
+    if (nx > camAnchorSmooth.x + padX) nx = camAnchorSmooth.x + padX;
+    if (nz < minZ) nz = minZ;
+    if (nz > maxZ) nz = maxZ;
 
     this.distance += Math.hypot(nx - this.x, nz - this.z);
     this.x = nx;
@@ -1222,9 +1225,13 @@ const obstacle = {
       const lScore = this.scorePatch(this.samplePatch(lRect.x0, lRect.y0, lRect.x1, lRect.y1));
       const rScore = this.scorePatch(this.samplePatch(rRect.x0, rRect.y0, rRect.x1, rRect.y1));
       this.side = lScore + 0.08 < rScore ? "left" : "right";
-      const sideBn = this.side === "left" ? "বাম পাশ (Left)" : "ডান পাশ (Right)";
-      this.advice = `সামনে বাধা! গাড়ি একটু REV দিয়ে ${sideBn} এর সবুজ রাস্তা দিয়ে চালান।`;
-      if (!state.wasBlocked) speakAdvice(this.side);
+      this.advice = this.side === "left" ? "Obstacle — try Left" : "Obstacle — try Right";
+      const nowMs = performance.now();
+      if (!state.wasBlocked && nowMs > state.obsCooldownUntil) {
+        state.obsToastUntil = nowMs + 2200;
+        state.obsCooldownUntil = nowMs + 6000;
+        speakAdvice(this.side);
+      }
       state.wasBlocked = true;
     } else {
       state.wasBlocked = false;
@@ -1659,13 +1666,23 @@ const spotAnchor = {
     }
 
     const avgErr = bestErr / 81;
-    if (avgErr < 26) {
+    // Measure template contrast so blank white tiles never cause random drift
+    let tMean = 0;
+    for (let i = 0; i < tmpl.length; i++) tMean += tmpl[i];
+    tMean /= tmpl.length;
+    let tVar = 0;
+    for (let i = 0; i < tmpl.length; i++) tVar += (tmpl[i] - tMean) ** 2;
+    const tStd = Math.sqrt(tVar / tmpl.length);
+
+    if (avgErr < 22 && tStd > 9) {
       const mdx = bestX - this.tx;
       const mdy = bestY - this.ty;
-      // Convert floor pixel displacement to subtle counter-panning camera offset
-      const span = getVisibleFloorSpan(-2.0);
-      camAnchorOffset.x = Math.max(-7.5, Math.min(7.5, camAnchorOffset.x - (mdx / 160) * span * 0.9));
-      camAnchorOffset.z = Math.max(-6.5, Math.min(6.5, camAnchorOffset.z - (mdy / 90) * span * 0.65));
+      // Deadzone eliminates micro-jitter while preserving smooth camera stabilization
+      if (Math.abs(mdx) >= 2 || Math.abs(mdy) >= 2) {
+        const span = getVisibleFloorSpan(-2.0);
+        camAnchorOffset.x = Math.max(-5.5, Math.min(5.5, camAnchorOffset.x - (mdx / 160) * span * 0.72));
+        camAnchorOffset.z = Math.max(-4.5, Math.min(4.5, camAnchorOffset.z - (mdy / 90) * span * 0.52));
+      }
       this.tx = bestX;
       this.ty = bestY;
       // Slowly refresh template so gentle lighting changes stay locked
@@ -1677,15 +1694,8 @@ const spotAnchor = {
         }
       }
     } else {
-      // Lost patch (fast whip-pan): smoothly re-anchor where the user stops
-      this.tx = Math.max(12, Math.min(148, this.tx));
-      this.ty = Math.max(12, Math.min(78, this.ty));
-      let idx = 0;
-      for (let y = -half; y < half; y++) {
-        for (let x = -half; x < half; x++) {
-          tmpl[idx++] = g[(this.ty + y) * 160 + (this.tx + x)];
-        }
-      }
+      // Low texture or fast pan: hold steady gently instead of jittering!
+      camAnchorOffset.multiplyScalar(0.96);
     }
   },
 };
@@ -1874,29 +1884,19 @@ function updateDriving(dt) {
     state.autoDriveOrigin = null;
     truck.steerTarget = (k.left ? 1 : 0) - (k.right ? 1 : 0);
     if (k.drive || k.boost) {
-      // BOOST always overrides sensor so a dark tile/shadow can never trap the user
-      if (obstacle.blocked && !k.boost) {
-        truck.stop();
-        state.cruiseOn = false;
-      } else {
-        truck.drive(k.boost);
-      }
+      // ALWAYS respond immediately to FWD and BOOST — never freeze the player's car!
+      truck.drive(k.boost);
     } else if (k.reverse) {
       state.cruiseOn = false;
       truck.reverse();
-    } else if (state.cruiseOn && !obstacle.blocked) {
+    } else if (state.cruiseOn) {
       truck.drive();
     } else {
       coasting = true;
     }
   } else if (state.cruiseOn) {
-    if (obstacle.blocked) {
-      truck.stop();
-      state.cruiseOn = false;
-    } else {
-      truck.steerTarget = 0;
-      truck.drive();
-    }
+    truck.steerTarget = 0;
+    truck.drive();
   } else if (state.handOn && handState.found) {
     state.autoDriveOrigin = null;
     if (handState.mode === "stop") {
@@ -1904,8 +1904,8 @@ function updateDriving(dt) {
       truck.steerTarget = 0;
       truck.stop();
     } else if (handState.mode === "drive") {
-      if (obstacle.blocked) truck.stop();
-      else { truck.steerTarget = handState.steer; truck.drive(); }
+      truck.steerTarget = handState.steer;
+      truck.drive();
     } else if (handState.mode === "reverse") {
       truck.steerTarget = handState.steer;
       truck.reverse();
@@ -1915,7 +1915,7 @@ function updateDriving(dt) {
   } else {
     // Initial spawn roll stops smoothly after driving into view; afterwards coast naturally!
     if (state.autoDriveOrigin) {
-      if (obstacle.blocked || Math.hypot(truck.x - state.autoDriveOrigin.x, truck.z - state.autoDriveOrigin.z) > 7.5) {
+      if (Math.hypot(truck.x - state.autoDriveOrigin.x, truck.z - state.autoDriveOrigin.z) > 6.5) {
         truck.stop();
         state.autoDriveOrigin = null;
       }
@@ -1963,20 +1963,27 @@ function updateHUD() {
   document.getElementById("sp2").className = "step-pill " + (wc >= 2 ? "done" : wc === 1 ? "now" : "");
   document.getElementById("sp3").className = "step-pill " + (wc >= 2 ? "now" : "");
 
+  const unitEl = document.querySelector(".speed-unit");
+  if (unitEl) unitEl.textContent = isTruck ? "KM/H" : "WHEELS";
   if (isTruck) {
-    const kmh = Math.round(Math.abs(truck.speed) * 4.5);
-    const driftTag = truck.isDrifting ? " DRIFT" : "";
-    speedBox.textContent = (truck.speed < -0.2 ? "REV " : "") + kmh + " KM/H" + driftTag;
+    const kmh = Math.round(Math.abs(truck.speed) * 5.2);
+    speedBox.textContent = (truck.speed < -0.2 ? "-" : "") + kmh;
+    const nowMs = performance.now();
     if (state.spotPickMode) {
       statusDot.className = "brand-dot";
       coachBar.className = "";
       btnSmartEvade.classList.remove("show");
-      coachText.textContent = "Tap any floor spot to pin the truck there";
-    } else if (obstacle.blocked) {
+      coachText.textContent = "Tap floor to pin";
+    } else if (state.obsOn && obstacle.blocked && nowMs < state.obsToastUntil) {
       statusDot.className = "brand-dot warn";
       coachBar.className = "warn";
       coachText.textContent = obstacle.advice;
       btnSmartEvade.classList.add("show");
+    } else if (truck.isDrifting) {
+      statusDot.className = "brand-dot warn";
+      coachBar.className = "";
+      btnSmartEvade.classList.remove("show");
+      coachText.textContent = "DRIFT";
     } else if (state.handOn && handState.found) {
       statusDot.className = "brand-dot";
       coachBar.className = "";
@@ -1985,18 +1992,17 @@ function updateHUD() {
     } else {
       statusDot.className = "brand-dot";
       btnSmartEvade.classList.remove("show");
-      coachText.textContent = "Truck ready — tap Drive, Rev, Brake, or Boost";
-      const hide = performance.now() > state.coachAutoHideAt;
-      coachBar.className = hide ? "auto-hidden" : "";
+      coachText.textContent = "Ready to race";
+      coachBar.className = nowMs > state.coachAutoHideAt ? "auto-hidden" : "";
     }
   } else {
     statusDot.className = "brand-dot";
-    speedBox.textContent = `${wc}/2 WHEELS`;
+    speedBox.textContent = `${wc}/2`;
     coachBar.className = "";
     btnSmartEvade.classList.remove("show");
-    if (wc === 0) coachText.textContent = "Draw a circle on the floor for Wheel 1";
-    else if (wc === 1) coachText.textContent = "Draw a 2nd circle beside Wheel 1";
-    else coachText.textContent = "Draw a car body over the 2 wheels";
+    if (wc === 0) coachText.textContent = "Draw Wheel 1";
+    else if (wc === 1) coachText.textContent = "Draw Wheel 2";
+    else coachText.textContent = "Draw car body";
   }
 
   const sizeLbl = document.getElementById("sizeLabel");

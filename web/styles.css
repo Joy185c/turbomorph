@@ -1,18 +1,20 @@
 :root {
-  --bg: #0e1013;
-  --hud: rgba(20, 23, 27, 0.84);
-  --hud-solid: #14171b;
-  --surface: #1c2025;
-  --surface-active: #282e36;
-  --hairline: rgba(255, 255, 255, 0.08);
-  --text: #e8eaed;
-  --text-2: #9aa0a6;
-  --muted: #6b7178;
+  --bg: #0c0e12;
+  --hud: rgba(15, 18, 23, 0.72);
+  --hud-elevated: rgba(20, 24, 30, 0.86);
+  --hud-solid: #12151a;
+  --surface: rgba(28, 33, 40, 0.78);
+  --surface-active: rgba(42, 48, 58, 0.92);
+  --hairline: rgba(255, 255, 255, 0.11);
+  --hairline-soft: rgba(255, 255, 255, 0.06);
+  --text: #f0f2f5;
+  --text-2: #a0a7b1;
+  --muted: #6c7480;
   --accent: #00a8ff;
-  --accent-ink: #060e14;
-  --ok: #5cc88c;
-  --warn: #e8b24c;
-  --err: #ec6460;
+  --accent-ink: #041018;
+  --ok: #58c78a;
+  --warn: #e6b355;
+  --err: #e86662;
   --safe-t: env(safe-area-inset-top, 0px);
   --safe-b: env(safe-area-inset-bottom, 0px);
   --safe-l: env(safe-area-inset-left, 0px);
@@ -156,15 +158,51 @@ body.truck-mode #drawCanvas {
 
 .status-chip {
   height: 44px;
-  padding: 0 12px;
-  border-radius: 12px;
+  padding: 0 14px;
+  border-radius: 999px;
   background: var(--hud);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   border: 1px solid var(--hairline);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
+}
+
+.speed-cluster {
+  display: flex;
+  align-items: baseline;
+  gap: 4px;
+}
+
+.speed-num {
+  font-size: 16px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.speed-unit {
+  font-size: 10px;
+  font-weight: 600;
+  color: var(--text-2);
+  letter-spacing: 0.05em;
+}
+
+.hz-pill {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.glass-btn {
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
 .brand-dot {
@@ -279,7 +317,7 @@ svg.ic {
   font-variant-numeric: tabular-nums;
 }
 
-/* ---- Responsive Toast / Coach & Obstacle Detour Card ---- */
+/* ---- Ultra-Compact Non-Blocking Toast Pill ---- */
 #advisorWrap {
   position: fixed;
   top: calc(64px + var(--safe-t));
@@ -293,19 +331,19 @@ svg.ic {
 
 #coachBar {
   width: fit-content;
-  max-width: min(92vw, 440px);
-  padding: 10px 14px;
-  border-radius: 12px;
-  background: rgba(20, 23, 27, 0.86);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  max-width: min(82vw, 310px);
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--hud-elevated);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
   border: 1px solid var(--hairline);
-  font-size: 13px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  font-size: 12px;
   font-weight: 500;
-  line-height: 1.45;
+  line-height: 1.35;
   color: var(--text);
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
   justify-content: center;
   gap: 8px;
@@ -318,23 +356,22 @@ svg.ic {
 
 #coachBar.auto-hidden {
   opacity: 0;
-  transform: translateY(-8px);
+  transform: translateY(-6px);
   pointer-events: none;
 }
 
 .coach-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--accent);
   flex-shrink: 0;
 }
 
 #coachBar.warn {
-  border-color: rgba(232, 178, 76, 0.65);
-  color: #f6e6c2;
-  background: rgba(20, 23, 27, 0.94);
-  padding: 12px 16px;
+  border-color: rgba(230, 179, 85, 0.55);
+  color: #f6e7c5;
+  padding: 6px 10px 6px 12px;
 }
 
 #coachBar.warn .coach-dot {
@@ -343,14 +380,14 @@ svg.ic {
 
 #btnSmartEvade {
   display: none;
-  min-height: 36px;
-  padding: 0 14px;
-  border-radius: 8px;
+  min-height: 28px;
+  padding: 0 10px;
+  border-radius: 999px;
   background: var(--ok);
-  color: #07140d;
+  color: #06140c;
   border-color: var(--ok);
   font-weight: 700;
-  font-size: 12px;
+  font-size: 11px;
 }
 
 #btnSmartEvade.show { display: inline-flex; }
@@ -489,11 +526,12 @@ svg.ic {
   flex-direction: column;
   gap: 6px;
   padding: 8px;
-  border-radius: 16px;
-  background: rgba(14, 16, 19, 0.72);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  border-radius: 20px;
+  background: var(--hud);
+  backdrop-filter: blur(18px) saturate(135%);
+  -webkit-backdrop-filter: blur(18px) saturate(135%);
   border: 1px solid var(--hairline);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
 .pod-speed-row {

@@ -39,43 +39,44 @@
     </div>
   </div>
 
-  <!-- Top HUD -->
+  <!-- Top HUD: Premium Minimal Racing Strip -->
   <div class="top-hud">
     <div class="hud-group">
-      <div class="status-chip">
+      <div class="status-chip telemetry-chip">
         <span id="statusDot" class="brand-dot"></span>
-        <span class="brand-name">TURBO</span>
+        <div class="speed-cluster">
+          <span id="speedBox" class="speed-num">0</span>
+          <span class="speed-unit">KM/H</span>
+        </div>
         <span class="divider"></span>
-        <span id="speedBox">0/2 WHEELS</span>
-        <span class="divider hz-divider"></span>
-        <span id="hzBox">-- HZ</span>
+        <span id="hzBox" class="hz-pill">-- HZ</span>
       </div>
     </div>
 
     <div class="hud-group">
-      <button id="btnSpotPin" type="button" title="Tap a floor spot to pin truck" style="display:none">
+      <button id="btnSpotPin" class="glass-btn" type="button" title="Tap a floor spot to pin truck" style="display:none">
         <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
-        <span class="btn-lbl-sm">Spot</span>
+        <span class="btn-lbl-sm">Pin</span>
       </button>
-      <button id="btnPaint" type="button" title="Switch Truck Paint">
+      <button id="btnPaint" class="glass-btn" type="button" title="Switch Truck Paint">
         <span id="paintDot" class="paint-dot"></span>
         <span id="paintText">Yellow</span>
       </button>
-      <button id="btnFlipCam" class="icon-only" type="button" title="Switch Camera">
+      <button id="btnFlipCam" class="glass-btn icon-only" type="button" title="Switch Camera">
         <svg class="ic" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
       </button>
-      <button id="btnMenu" class="icon-only" type="button" title="Settings">
+      <button id="btnMenu" class="glass-btn icon-only" type="button" title="Settings">
         <svg class="ic" viewBox="0 0 24 24"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
       </button>
     </div>
   </div>
 
-  <!-- Responsive Toast / Step Coach & Obstacle Bypass Advisor -->
+  <!-- Tiny Non-Blocking Toast / Alert Pill (auto-dismisses quickly) -->
   <div id="advisorWrap">
     <div id="coachBar" role="status" aria-live="polite">
       <span id="coachDot" class="coach-dot"></span>
-      <span id="coachText">Draw a circle on the floor to create Wheel 1</span>
-      <button id="btnSmartEvade" type="button">Auto Bypass</button>
+      <span id="coachText">Draw a circle for Wheel 1</span>
+      <button id="btnSmartEvade" type="button">Bypass</button>
     </div>
   </div>
 
@@ -192,17 +193,17 @@
         </div>
         <div class="toggle-row">
           <div>
-            <div>Obstacle Auto-Brake</div>
-            <div class="toggle-sub">Detects real objects ahead and stops automatically</div>
+            <div>Obstacle Alert & Detour</div>
+            <div class="toggle-sub">Shows a brief non-blocking alert & green path (never freezes FWD)</div>
           </div>
-          <button id="togObstacle" class="toggled" type="button">On</button>
+          <button id="togObstacle" type="button">Off</button>
         </div>
         <div class="toggle-row">
           <div>
             <div>Voice Guidance</div>
-            <div class="toggle-sub">Speaks reverse and detour direction aloud</div>
+            <div class="toggle-sub">Speaks detour side aloud when Obstacle Alert is On</div>
           </div>
-          <button id="togVoice" class="toggled" type="button">On</button>
+          <button id="togVoice" type="button">Off</button>
         </div>
         <div class="toggle-row">
           <div>
