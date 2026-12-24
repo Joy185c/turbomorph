@@ -250,40 +250,53 @@ def make_spring(turns=7, r=0.16, wire=0.035):
 
 def build_parts():
     P = {}
-    # ---- bodywork (red) ----
+    # ---- bodywork (red/yellow metallic paint) ----
     red = Mesh()
-    red.merge(loft(-2.15, 2.30, (0.98, 0.98, 1.85, 2.35), (0.92, 0.92, 1.85, 2.25)))       # main lower body
-    red.merge(loft(0.55, 2.25, (0.92, 0.86, 2.35, 2.35), (0.84, 0.78, 2.25, 2.30)))         # hood
-    red.merge(loft(-1.25, 0.60, (0.94, 0.80, 2.35, 3.35), (0.94, 0.80, 2.35, 3.25)))        # cab
-    red.merge(loft(-2.15, -1.25, (0.96, 0.96, 2.35, 2.55), (0.96, 0.96, 2.35, 2.55)))       # bed sides
-    for sx in (-1, 1):                                                                       # wheel-arch flares
+    # Lower body tub (slightly rounded pickup silhouette)
+    red.merge(loft(-2.12, 2.24, (0.94, 0.94, 1.86, 2.34), (0.90, 0.90, 1.86, 2.26)))
+    # Sculpted hood
+    red.merge(loft(0.55, 2.20, (0.90, 0.84, 2.34, 2.40), (0.82, 0.76, 2.26, 2.30)))
+    # Cab shell (wider at beltline, cleanly tapered toward roof)
+    red.merge(loft(-1.18, 0.58, (0.91, 0.78, 2.34, 3.24), (0.91, 0.78, 2.34, 3.16)))
+    # Rear pickup bed side walls (leaving center recessed for black bed liner)
+    for sx in (-1, 1):
+        red.merge(box(sx * 0.82, -1.65, 2.45, 0.24, 0.95, 0.26))
+    red.merge(box(0, -2.06, 2.45, 1.88, 0.14, 0.26))                                       # tailgate
+    for sx in (-1, 1):                                                                      # wheel-arch flares
         for sy in (-1, 1):
-            red.merge(box(sx * 1.05, sy * WHEEL_Y, 2.45, 0.22, 1.55, 0.14))
+            red.merge(box(sx * 1.00, sy * WHEEL_Y, 2.36, 0.18, 1.48, 0.14))
     P["body_red"] = red
     # ---- black trim ----
     blk = Mesh()
-    blk.merge(loft(-1.15, 0.50, (0.82, 0.82, 3.35, 3.45), (0.82, 0.82, 3.27, 3.37)))        # roof
-    blk.merge(box(0, 2.38, 1.98, 1.95, 0.22, 0.34))                                         # front bumper
-    blk.merge(box(0, -2.28, 1.98, 1.95, 0.20, 0.34))                                        # rear bumper
-    blk.merge(box(0, 2.31, 2.14, 1.30, 0.06, 0.42))                                         # grille back
-    blk.merge(box(0, 1.2, 2.33, 0.50, 0.55, 0.06))                                          # hood scoop base
-    blk.merge(box(0, 1.2, 2.40, 0.40, 0.40, 0.10))                                          # hood scoop
-    blk.merge(box(0, -1.75, 2.58, 1.84, 0.08, 0.12))                                        # bed rear rail
+    blk.merge(loft(-1.14, 0.54, (0.81, 0.81, 3.18, 3.30), (0.81, 0.81, 3.12, 3.24)))        # roof cap flush on cab
+    blk.merge(box(0, -1.60, 2.35, 1.44, 0.82, 0.06))                                        # dark bed liner
+    blk.merge(box(0, 2.32, 1.97, 1.86, 0.18, 0.30))                                         # front bumper
+    blk.merge(box(0, -2.22, 1.97, 1.86, 0.18, 0.30))                                        # rear bumper
+    blk.merge(box(0, 2.25, 2.13, 1.24, 0.06, 0.38))                                         # grille back
+    blk.merge(box(0, 1.28, 2.36, 0.52, 0.62, 0.07))                                         # hood scoop base
+    blk.merge(box(0, 1.22, 2.43, 0.40, 0.44, 0.09))                                         # hood scoop
+    # Roof light bar solidly mounted ON the cab roof (y = 0.26 sits cleanly inside y = -1.14..0.54)
     for sx in (-1, 1):
-        blk.merge(box(sx * 0.62, 0.85, 3.50, 0.08, 0.08, 0.14))                              # light bar posts
-        blk.merge(box(sx * 1.00, 0.30, 1.78, 0.06, 2.40, 0.10))                              # side steps
-    blk.merge(box(0, 0.88, 3.60, 1.50, 0.12, 0.16))                                         # light bar
+        blk.merge(box(sx * 0.56, 0.28, 3.32, 0.08, 0.09, 0.16))                             # light bar posts
+        blk.merge(box(sx * 0.96, 0.05, 1.78, 0.07, 2.25, 0.10))                             # side rock-sliders
+        blk.merge(box(sx * 0.955, 0.05, 2.04, 0.02, 4.10, 0.09))                            # crisp side racing stripe
+        blk.merge(box(sx * 0.55, -1.05, 2.75, 0.07, 0.07, 0.92))                            # rollbar uprights
+    blk.merge(box(0, 0.28, 3.44, 1.38, 0.12, 0.14))                                         # light bar housing
+    blk.merge(box(0, -1.05, 3.20, 1.16, 0.07, 0.07))                                        # rollbar top crossbar
     P["body_black"] = blk
     # ---- chrome grille bars ----
     chrome = Mesh()
     for k in range(5):
-        chrome.merge(box(0, 2.35, 2.00 + k * 0.08, 1.20, 0.03, 0.03))
+        chrome.merge(box(0, 2.29, 2.00 + k * 0.07, 1.16, 0.03, 0.028))
     P["chrome"] = chrome
-    # ---- glass ----
+    # ---- glass (tapered flush inside cab pillars, never poking outside body) ----
     glass = Mesh()
-    glass.merge(loft(0.00, 0.60, (0.74, 0.74, 3.05, 3.25) if False else (0.76, 0.70, 2.55, 3.20),
-                     (0.76, 0.70, 2.50, 3.18)))                                              # windshield slab
-    glass.merge(loft(-1.05, -0.05, (0.955, 0.955, 2.65, 3.20), (0.955, 0.955, 2.65, 3.20)))  # side window block
+    # Front windshield flush slightly proud of front cab slope
+    glass.merge(loft(0.50, 0.595, (0.76, 0.67, 2.52, 3.08), (0.74, 0.65, 2.49, 3.04)))
+    # Rear cab window
+    glass.merge(loft(-1.195, -1.12, (0.74, 0.66, 2.56, 3.08), (0.74, 0.66, 2.56, 3.08)))
+    # Side windows tapered cleanly inside the cab walls
+    glass.merge(loft(-1.02, 0.36, (0.895, 0.79, 2.56, 3.08), (0.895, 0.79, 2.56, 3.04)))
     P["glass"] = glass
     # ---- chassis ----
     ch = Mesh()
@@ -299,11 +312,11 @@ def build_parts():
     # ---- lights (emissive) ----
     head, tail, roof = Mesh(), Mesh(), Mesh()
     for sx in (-1, 1):
-        head.merge(box(sx * 0.68, 2.33, 2.12, 0.32, 0.06, 0.24))
-        tail.merge(box(sx * 0.75, -2.27, 2.20, 0.28, 0.05, 0.22))
+        head.merge(box(sx * 0.66, 2.27, 2.13, 0.30, 0.06, 0.22))
+        tail.merge(box(sx * 0.74, -2.14, 2.18, 0.26, 0.05, 0.20))
     for k in range(4):
-        roof.merge(lathe([(0.0, 0.0), (0.09, 0.0), (0.10, 0.06), (0.0, 0.06)], 16),
-                   translate(-0.57 + k * 0.38, 0.95, 3.60) @ _rot_x_to_y())
+        roof.merge(lathe([(0.0, 0.0), (0.08, 0.0), (0.09, 0.05), (0.0, 0.05)], 16),
+                   translate(-0.48 + k * 0.32, 0.34, 3.44) @ _rot_x_to_y())
     P["headlights"], P["taillights"], P["roof_lights"] = head, tail, roof
     # ---- axles / suspension arms ----
     for name, y in (("axle_front", WHEEL_Y), ("axle_rear", -WHEEL_Y)):
@@ -333,12 +346,12 @@ def _rot_x_to_z():
 # --------------------------------------------------------------------------- textures
 def make_tire_texture(path, size=512):
     import cv2
-    img = np.full((size, size, 3), 68, np.uint8)
+    img = np.full((size, size, 3), 96, np.uint8)
     rng = np.random.default_rng(3)
-    noise = rng.normal(0, 9, (size, size, 1))
+    noise = rng.normal(0, 8, (size, size, 1))
     img = np.clip(img + noise, 0, 255).astype(np.uint8)
     for x in range(0, size, 64):
-        cv2.line(img, (x, 0), (x, size), (38, 38, 40), 3)
+        cv2.line(img, (x, 0), (x, size), (56, 58, 62), 3)
     img = cv2.GaussianBlur(img, (3, 3), 0)
     cv2.imwrite(str(path), img)
 
@@ -358,17 +371,15 @@ def _stamp_lightning(img, size):
 
 
 def make_body_texture(path, size=512, variant="red"):
-    """Body paint texture ('red' or 'yellow') with racing stripe and lightning emblem."""
+    """Clean, uniform metallic body paint (stripes are now real 3D trim so nothing smears onto the bed/hood)."""
     import cv2
     base = np.zeros((size, size, 3), np.uint8)
     if variant == "yellow":
-        base[:] = (22, 196, 255)                           # BGR vibrant Turbo Gold-Yellow
+        base[:] = (28, 200, 255)                           # BGR rich Turbo Gold-Yellow
     else:
-        base[:] = (30, 22, 215)                            # BGR rich Crimson Red
+        base[:] = (34, 24, 212)                            # BGR rich Crimson Red
     rng = np.random.default_rng(5)
-    base = np.clip(base + rng.normal(0, 3, (size, size, 1)), 0, 255).astype(np.uint8)
-    cv2.rectangle(base, (0, int(size * .44)), (size, int(size * .51)), (24, 26, 30), -1)
-    _stamp_lightning(base, size)
+    base = np.clip(base + rng.normal(0, 2.5, (size, size, 1)), 0, 255).astype(np.uint8)
     cv2.imwrite(str(path), base)
 
 
@@ -480,18 +491,18 @@ def generate(out_dir):
     g = GLB()
     t_tire, t_body = g.texture(tire_tex), g.texture(body_tex)
     M = {
-        "tire": g.material("tire_rubber", (0.34, 0.34, 0.36), 0.05, 0.82, tex=t_tire),
-        "rim": g.material("rim_metal", (0.46, 0.48, 0.52), 0.55, 0.28),
-        "rim_red": g.material("rim_red", (0.85, 0.08, 0.08), 0.35, 0.32),
-        "red": g.material("body_red", (1.0, 1.0, 1.0), 0.25, 0.22, tex=t_body),
-        "black": g.material("trim_black", (0.13, 0.14, 0.16), 0.25, 0.38),
-        "chrome": g.material("chrome", (0.88, 0.90, 0.92), 0.75, 0.14),
-        "glass": g.material("glass", (0.18, 0.42, 0.56), 0.15, 0.06, alpha=0.90),
-        "chassis": g.material("chassis_steel", (0.25, 0.27, 0.30), 0.5, 0.42),
-        "spring": g.material("spring_yellow", (0.96, 0.74, 0.08), 0.3, 0.32),
-        "head": g.material("headlight", (1.0, 0.98, 0.88), 0.0, 0.1, emissive=(1.0, 0.95, 0.8)),
-        "tail": g.material("taillight", (0.9, 0.05, 0.05), 0.0, 0.2, emissive=(0.9, 0.0, 0.0)),
-        "roof": g.material("roof_light", (1.0, 0.92, 0.65), 0.0, 0.1, emissive=(1.0, 0.85, 0.5)),
+        "tire": g.material("tire_rubber", (0.28, 0.29, 0.31), 0.04, 0.86, tex=t_tire),
+        "rim": g.material("rim_metal", (0.50, 0.52, 0.56), 0.62, 0.26),
+        "rim_red": g.material("rim_red", (0.85, 0.12, 0.12), 0.40, 0.30),
+        "red": g.material("body_red", (1.0, 1.0, 1.0), 0.22, 0.26, tex=t_body),
+        "black": g.material("trim_black", (0.14, 0.15, 0.17), 0.22, 0.44),
+        "chrome": g.material("chrome", (0.88, 0.90, 0.92), 0.78, 0.14),
+        "glass": g.material("glass", (0.16, 0.34, 0.46), 0.22, 0.08, alpha=0.88),
+        "chassis": g.material("chassis_steel", (0.26, 0.28, 0.31), 0.50, 0.44),
+        "spring": g.material("spring_yellow", (0.96, 0.76, 0.10), 0.32, 0.32),
+        "head": g.material("headlight", (1.0, 0.98, 0.90), 0.0, 0.1, emissive=(0.9, 0.85, 0.65)),
+        "tail": g.material("taillight", (0.88, 0.08, 0.08), 0.0, 0.2, emissive=(0.75, 0.0, 0.0)),
+        "roof": g.material("roof_light", (1.0, 0.94, 0.75), 0.0, 0.1, emissive=(0.8, 0.7, 0.45)),
     }
     parts = build_parts()
 

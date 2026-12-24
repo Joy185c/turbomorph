@@ -203,8 +203,8 @@ class SceneManager:
         tex = texture_from_rgba(radial_blob(128, 2.0, (255, 240, 200)), "glow")
         cm = CardMaker("glow"); cm.setFrame(-0.5, 0.5, -0.5, 0.5)
         body = self.parts["body_group"]
-        specs = [((-0.68, 2.40, 2.12), 0.9), ((0.68, 2.40, 2.12), 0.9)] + \
-                [((-0.57 + k * 0.38, 1.02, 3.60), 0.55) for k in range(4)]
+        specs = [((-0.66, 2.34, 2.13), 0.72), ((0.66, 2.34, 2.13), 0.72)] + \
+                [((-0.48 + k * 0.32, 0.38, 3.44), 0.40) for k in range(4)]
         self._glow_nodes = []
         for pos, s in specs:
             g = body.attachNewNode(cm.generate())

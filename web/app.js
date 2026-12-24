@@ -48,6 +48,8 @@ const state = {
   handStatus: "Off",
   cruiseOn: false,
   speedLevel: 2,         // 1..4
+  sizeMul: 1.0,          // user fine-tune multiplier (0.55..1.65)
+  coachAutoHideAt: 0,    // timestamp (ms) when idle coach pill fades out
   fpsSmooth: 60,
   lastFrameTime: performance.now(),
   obsTickTime: 0,
@@ -134,10 +136,48 @@ renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
 
-// Virtual camera perched naturally above a countertop looking down onto Y = 0
-const camera = new THREE.PerspectiveCamera(42, window.innerWidth / Math.max(window.innerHeight, 1), 0.5, 200);
-camera.position.set(0, 12.5, 18.0);
-camera.lookAt(0, 0, -1.2);
+// Virtual camera matched to a real smartphone rear camera lens (~58 deg horizontal FOV in portrait,
+// ~46 deg vertical FOV in landscape) looking naturally down onto the floor / countertop (Y = 0).
+const camera = new THREE.PerspectiveCamera(46, window.innerWidth / Math.max(window.innerHeight, 1), 0.5, 220);
+
+function updateCameraProjection() {
+  const w = window.innerWidth;
+  const h = Math.max(window.innerHeight, 1);
+  const aspect = w / h;
+  camera.aspect = aspect;
+  if (aspect < 1.0) {
+    // Portrait phone: maintain ~58 deg horizontal FOV so the truck feels true-to-room-scale
+    const hfovRad = (58 * Math.PI) / 180;
+    const vfovDeg = (2 * Math.atan(Math.tan(hfovRad / 2) / Math.max(aspect, 0.35)) * 180) / Math.PI;
+    camera.fov = Math.max(48, Math.min(82, vfovDeg));
+    camera.position.set(0, 12.2, 20.5);
+    camera.lookAt(0, 0, -1.5);
+  } else {
+    // Landscape phone / desktop
+    camera.fov = 45;
+    camera.position.set(0, 12.0, 18.5);
+    camera.lookAt(0, 0, -1.5);
+  }
+  camera.updateProjectionMatrix();
+}
+updateCameraProjection();
+
+function getVisibleFloorSpan(zTarget = -2.0) {
+  const left = screenToTable(0, window.innerHeight * 0.58);
+  const right = screenToTable(window.innerWidth, window.innerHeight * 0.58);
+  const span = Math.abs(right.x - left.x);
+  return Math.max(8, span || 16);
+}
+
+function getIdealTruckScale() {
+  const aspect = window.innerWidth / Math.max(window.innerHeight, 1);
+  const span = getVisibleFloorSpan(-2.0);
+  // Real-world RC Monster Truck length (~4.7 model units) should fill ~36% of portrait phone width
+  // or ~24% of wide desktop width so floor tiles & surroundings feel natural and spacious.
+  const targetFrac = aspect < 1.0 ? 0.36 : 0.24;
+  const base = Math.max(0.55, Math.min(1.18, (span * targetFrac) / 4.7));
+  return Math.max(0.45, Math.min(1.65, base * state.sizeMul));
+}
 
 // Studio lighting matching indoor kitchen countertop daylight
 const hemi = new THREE.HemisphereLight(0xf6f8fb, 0x5c5b58, 1.05);
@@ -188,8 +228,8 @@ function makeContactShadowTexture() {
 }
 
 const contactBlob = new THREE.Mesh(
-  new THREE.PlaneGeometry(4.6, 6.2),
-  new THREE.MeshBasicMaterial({ map: makeContactShadowTexture(), transparent: true, depthWrite: false })
+  new THREE.PlaneGeometry(4.4, 5.8),
+  new THREE.MeshBasicMaterial({ map: makeContactShadowTexture(), transparent: true, depthWrite: false, opacity: 0.85 })
 );
 contactBlob.rotation.x = -Math.PI / 2;
 contactBlob.position.y = 0.015;
@@ -258,8 +298,8 @@ function makeGlowSprite() {
   c.height = 64;
   const g = c.getContext("2d");
   const grad = g.createRadialGradient(32, 32, 1, 32, 32, 32);
-  grad.addColorStop(0, "rgba(255, 248, 224, 0.95)");
-  grad.addColorStop(0.35, "rgba(255, 225, 160, 0.45)");
+  grad.addColorStop(0, "rgba(255, 248, 224, 0.52)");
+  grad.addColorStop(0.35, "rgba(255, 225, 160, 0.18)");
   grad.addColorStop(1, "rgba(255, 210, 120, 0)");
   g.fillStyle = grad;
   g.fillRect(0, 0, 64, 64);
@@ -268,20 +308,24 @@ function makeGlowSprite() {
     blending: THREE.AdditiveBlending,
     depthWrite: false,
     transparent: true,
+    opacity: 0.65,
   });
   return new THREE.Sprite(mat);
 }
 
 function applyTruckPaint(variant) {
   state.paint = variant === "red" ? "red" : "yellow";
-  document.getElementById("btnPaint").textContent = "Paint: " + (state.paint === "red" ? "Red" : "Yellow");
+  const pText = document.getElementById("paintText");
+  const pDot = document.getElementById("paintDot");
+  if (pText) pText.textContent = state.paint === "red" ? "Red" : "Yellow";
+  if (pDot) pDot.classList.toggle("red", state.paint === "red");
   if (!truckParts.bodyMesh) return;
   const mat = truckParts.bodyMesh.material;
   if (mat && paintTextures[state.paint]) {
     mat.map = paintTextures[state.paint];
     mat.color.setHex(0xffffff);
-    mat.roughness = 0.24;
-    mat.metalness = 0.22;
+    mat.roughness = 0.28;
+    mat.metalness = 0.20;
     mat.needsUpdate = true;
   }
 }
@@ -307,14 +351,14 @@ new GLTFLoader().load(
       if (sp) truckParts.springs.push(sp);
     }
     if (truckParts.bodyGroup) {
-      // Headlight & roof-bar glow sprites (glTF nose faces -Z, up is +Y)
+      // Subtle headlight & fixed roof-bar glow sprites (aligned to repaired roof bar y=3.44, z=-0.34)
       const glowSpecs = [
-        [-0.68, 2.12, -2.42, 1.05],
-        [0.68, 2.12, -2.42, 1.05],
-        [-0.57, 3.60, -1.04, 0.58],
-        [-0.19, 3.60, -1.04, 0.58],
-        [0.19, 3.60, -1.04, 0.58],
-        [0.57, 3.60, -1.04, 0.58],
+        [-0.66, 2.13, -2.36, 0.62],
+        [0.66, 2.13, -2.36, 0.62],
+        [-0.48, 3.44, -0.36, 0.34],
+        [-0.16, 3.44, -0.36, 0.34],
+        [0.16, 3.44, -0.36, 0.34],
+        [0.48, 3.44, -0.36, 0.34],
       ];
       for (const [gx, gy, gz, gs] of glowSpecs) {
         const sp = makeGlowSprite();
@@ -737,7 +781,10 @@ function triggerTruckTransform(w1, w2, facing) {
   const dirX = dist > 0.2 ? (facing * dx) / dist : facing;
   const dirZ = dist > 0.2 ? (facing * dz) / dist : 0;
   const heading = Math.atan2(-dirX, -dirZ);
-  const scale = Math.max(0.85, Math.min(2.25, dist > 0.5 ? dist / WHEELBASE_UNITS : 1.4));
+  // Keep drawn truck realistically proportioned to the visible room/floor tiles
+  const ideal = getIdealTruckScale();
+  const rawScale = dist > 0.4 ? dist / WHEELBASE_UNITS : ideal;
+  const scale = Math.max(ideal * 0.72, Math.min(ideal * 1.18, rawScale));
 
   // Spark burst from drawn wheels + body
   const burstPts = [];
@@ -756,6 +803,7 @@ function triggerTruckTransform(w1, w2, facing) {
   state.mode = "transform";
   state.transformT = 0;
   state.spawnPause = 0.2;
+  state.coachAutoHideAt = performance.now() + 3400;
   state.autoDriveOrigin = { x: midX, z: midZ };
   document.body.classList.add("truck-mode");
   if (truckRoot) truckRoot.visible = true;
@@ -765,12 +813,15 @@ function triggerTruckTransform(w1, w2, facing) {
 }
 
 function spawnInstantTruck() {
-  truck.reset(-2.5, -2.5, -Math.PI / 2, 1.45);
+  const s = getIdealTruckScale();
+  const startX = window.innerWidth < window.innerHeight ? -1.4 : -2.5;
+  truck.reset(startX, -2.2, -Math.PI / 2, s);
   sketch.clear();
   obstacle.reset();
   if (state.camActive) obstacle.calibrate();
   state.mode = "truck";
   state.spawnPause = 0.15;
+  state.coachAutoHideAt = performance.now() + 3200;
   state.autoDriveOrigin = { x: truck.x, z: truck.z };
   document.body.classList.add("truck-mode");
   if (truckRoot) truckRoot.visible = true;
@@ -1509,8 +1560,7 @@ function startDemoMode() {
 function resizeAll() {
   const w = window.innerWidth;
   const h = window.innerHeight;
-  camera.aspect = w / Math.max(h, 1);
-  camera.updateProjectionMatrix();
+  updateCameraProjection();
   renderer.setSize(w, h, false);
   for (const c of [fallbackCanvas, roadCanvas, drawCanvas]) {
     c.width = w;
@@ -1664,25 +1714,30 @@ function updateHUD() {
       coachBar.className = "warn";
       coachText.textContent = obstacle.advice;
       btnSmartEvade.classList.add("show");
-    } else {
+    } else if (state.handOn && handState.found) {
       statusDot.className = "brand-dot";
       coachBar.className = "";
       btnSmartEvade.classList.remove("show");
-      coachText.textContent =
-        state.handOn && handState.found
-          ? handState.label
-          : "Use DRIVE / REV / BRAKE / BOOST / SPEED +/- to drive";
+      coachText.textContent = handState.label;
+    } else {
+      statusDot.className = "brand-dot";
+      btnSmartEvade.classList.remove("show");
+      coachText.textContent = "Truck ready — tap Drive, Rev, Brake, or Boost";
+      const hide = performance.now() > state.coachAutoHideAt;
+      coachBar.className = hide ? "auto-hidden" : "";
     }
   } else {
     statusDot.className = "brand-dot";
     speedBox.textContent = `${wc}/2 WHEELS`;
     coachBar.className = "";
     btnSmartEvade.classList.remove("show");
-    if (wc === 0) coachText.textContent = "Step 1/3: Draw a circle on the table to create Wheel 1";
-    else if (wc === 1) coachText.textContent = "Step 2/3: Wheel 1 ready! Draw a 2nd circle beside it";
-    else coachText.textContent = "Step 3/3: 2 Wheels locked! Draw a car body over them";
+    if (wc === 0) coachText.textContent = "Draw a circle on the floor for Wheel 1";
+    else if (wc === 1) coachText.textContent = "Draw a 2nd circle beside Wheel 1";
+    else coachText.textContent = "Draw a car body over the 2 wheels";
   }
 
+  const sizeLbl = document.getElementById("sizeLabel");
+  if (sizeLbl) sizeLbl.textContent = Math.abs(state.sizeMul - 1) < 0.04 ? "Auto" : `${Math.round(state.sizeMul * 100)}%`;
   document.getElementById("stCam").textContent = state.camLabel;
   document.getElementById("stObs").textContent = !state.obsOn ? "Off" : obstacle.blocked ? "OBSTACLE!" : "Clear";
   syncToggleButtons();
@@ -1706,6 +1761,23 @@ document.getElementById("btnUndo").addEventListener("click", () => { sketch.undo
 document.getElementById("btnClear").addEventListener("click", () => { sketch.clear(); updateHUD(); });
 document.getElementById("btnInstantTruck").addEventListener("click", spawnInstantTruck);
 document.getElementById("btnNewCar").addEventListener("click", resetToDrawMode);
+
+document.getElementById("btnSizeDown").addEventListener("click", () => {
+  state.sizeMul = Math.max(0.55, +(state.sizeMul - 0.15).toFixed(2));
+  if (state.mode === "truck" || state.mode === "transform") {
+    truck.scale = getIdealTruckScale();
+    syncTruckMesh(1, 1);
+  }
+  updateHUD();
+});
+document.getElementById("btnSizeUp").addEventListener("click", () => {
+  state.sizeMul = Math.min(1.65, +(state.sizeMul + 0.15).toFixed(2));
+  if (state.mode === "truck" || state.mode === "transform") {
+    truck.scale = getIdealTruckScale();
+    syncTruckMesh(1, 1);
+  }
+  updateHUD();
+});
 
 document.getElementById("btnSpeedDown").addEventListener("click", () => {
   state.speedLevel = Math.max(1, state.speedLevel - 1);

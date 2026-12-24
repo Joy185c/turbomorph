@@ -250,12 +250,41 @@ svg.ic {
   flex-shrink: 0;
 }
 
-/* ---- Coach & Obstacle Detour Advisor ---- */
+.paint-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #f5c41a;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  flex-shrink: 0;
+}
+
+.paint-dot.red {
+  background: #de3a34;
+}
+
+.size-row {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  align-items: center;
+  gap: 8px;
+}
+
+#sizeLabel {
+  min-width: 56px;
+  text-align: center;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Responsive Toast / Coach & Obstacle Detour Card ---- */
 #advisorWrap {
   position: fixed;
   top: calc(64px + var(--safe-t));
-  left: 12px;
-  right: 12px;
+  left: calc(12px + var(--safe-l));
+  right: calc(12px + var(--safe-r));
   display: flex;
   justify-content: center;
   z-index: 21;
@@ -263,12 +292,13 @@ svg.ic {
 }
 
 #coachBar {
-  max-width: 560px;
-  padding: 10px 16px;
+  width: fit-content;
+  max-width: min(92vw, 440px);
+  padding: 10px 14px;
   border-radius: 12px;
-  background: var(--hud);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+  background: rgba(20, 23, 27, 0.86);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
   border: 1px solid var(--hairline);
   font-size: 13px;
   font-weight: 500;
@@ -278,26 +308,49 @@ svg.ic {
   flex-wrap: wrap;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 8px;
   text-align: center;
   pointer-events: auto;
+  opacity: 1;
+  transform: translateY(0);
+  transition: opacity 220ms ease-out, transform 220ms ease-out;
+}
+
+#coachBar.auto-hidden {
+  opacity: 0;
+  transform: translateY(-8px);
+  pointer-events: none;
+}
+
+.coach-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  flex-shrink: 0;
 }
 
 #coachBar.warn {
-  border-color: var(--warn);
-  color: var(--warn);
+  border-color: rgba(232, 178, 76, 0.65);
+  color: #f6e6c2;
   background: rgba(20, 23, 27, 0.94);
+  padding: 12px 16px;
+}
+
+#coachBar.warn .coach-dot {
+  background: var(--warn);
 }
 
 #btnSmartEvade {
   display: none;
   min-height: 36px;
-  padding: 0 12px;
+  padding: 0 14px;
   border-radius: 8px;
   background: var(--ok);
   color: #07140d;
   border-color: var(--ok);
   font-weight: 700;
+  font-size: 12px;
 }
 
 #btnSmartEvade.show { display: inline-flex; }
@@ -355,11 +408,25 @@ svg.ic {
 
 .cockpit-top {
   display: flex;
-  flex-wrap: wrap;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
+  overflow-x: auto;
+  scrollbar-width: none;
   pointer-events: auto;
+  padding: 0 2px;
+}
+
+.cockpit-top::-webkit-scrollbar { display: none; }
+
+.cockpit-top > button {
+  min-height: 38px;
+  padding: 0 10px;
+  font-size: 11px;
+  border-radius: 10px;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .gear-box {
@@ -367,24 +434,26 @@ svg.ic {
   align-items: center;
   background: var(--hud);
   border: 1px solid var(--hairline);
-  border-radius: 12px;
+  border-radius: 10px;
   overflow: hidden;
-  height: 44px;
+  height: 38px;
+  flex-shrink: 0;
 }
 
 .gear-box button {
   border: none;
   border-radius: 0;
   background: transparent;
-  min-width: 44px;
-  min-height: 44px;
-  font-size: 16px;
+  min-width: 34px;
+  min-height: 38px;
+  padding: 0;
+  font-size: 15px;
   font-weight: 700;
 }
 
 #gearLabel {
-  padding: 0 10px;
-  font-size: 12px;
+  padding: 0 8px;
+  font-size: 11px;
   font-weight: 700;
   white-space: nowrap;
   border-left: 1px solid var(--hairline);
@@ -402,31 +471,37 @@ svg.ic {
 .rc-cluster {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
   pointer-events: auto;
 }
 
 .rc-steer {
-  width: 60px;
-  height: 56px;
+  width: 56px;
+  height: 54px;
   border-radius: 12px;
+  padding: 0;
+}
+
+.pedal-cluster {
+  display: flex;
+  gap: 6px;
 }
 
 .rc-pedal {
-  min-width: 58px;
-  height: 56px;
-  padding: 0 12px;
+  min-width: 56px;
+  height: 54px;
+  padding: 0 10px;
   border-radius: 12px;
-  font-size: 12px;
+  font-size: 11px;
   font-weight: 700;
   flex-direction: column;
-  gap: 2px;
+  gap: 1px;
 }
 
 .rc-pedal.drive-main {
-  min-width: 72px;
-  height: 64px;
-  font-size: 13px;
+  min-width: 68px;
+  height: 58px;
+  font-size: 12px;
 }
 
 .rc-steer.held,
@@ -550,9 +625,28 @@ svg.ic {
 .stat-k { font-size: 11px; color: var(--muted); }
 .stat-v { font-size: 13px; font-weight: 600; margin-top: 4px; }
 
-@media (max-width: 480px) {
+@media (max-width: 540px) {
   .hz-divider, #hzBox { display: none; }
+  .top-hud .status-chip { height: 40px; padding: 0 10px; gap: 6px; }
+  .top-hud button { min-width: 40px; min-height: 40px; padding: 0 10px; border-radius: 10px; }
+  .top-hud button.icon-only { width: 40px; padding: 0; }
+  .brand-name { font-size: 12px; }
+  #speedBox { font-size: 11px; }
+  #coachBar { font-size: 12px; padding: 8px 12px; }
   .rc-steer { width: 52px; height: 52px; }
-  .rc-pedal { min-width: 50px; height: 52px; padding: 0 8px; font-size: 11px; }
-  .rc-pedal.drive-main { min-width: 62px; height: 58px; }
+  .pedal-cluster {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(64px, 1fr));
+    gap: 6px;
+  }
+  .rc-pedal, .rc-pedal.drive-main {
+    min-width: 64px;
+    height: 48px;
+    padding: 0 8px;
+    font-size: 11px;
+  }
+  .pedal-sub { display: none; }
+  .cockpit-top {
+    justify-content: flex-start;
+  }
 }

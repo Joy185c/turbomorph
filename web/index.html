@@ -53,7 +53,10 @@
     </div>
 
     <div class="hud-group">
-      <button id="btnPaint" type="button">Paint: Yellow</button>
+      <button id="btnPaint" type="button" title="Switch Truck Paint">
+        <span id="paintDot" class="paint-dot"></span>
+        <span id="paintText">Yellow</span>
+      </button>
       <button id="btnFlipCam" class="icon-only" type="button" title="Switch Camera">
         <svg class="ic" viewBox="0 0 24 24"><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z"/><circle cx="12" cy="13" r="3"/></svg>
       </button>
@@ -63,10 +66,11 @@
     </div>
   </div>
 
-  <!-- Step Coach & Obstacle Bypass Advisor -->
+  <!-- Responsive Toast / Step Coach & Obstacle Bypass Advisor -->
   <div id="advisorWrap">
-    <div id="coachBar">
-      <span id="coachText">Step 1/3: Draw a circle on the table to create Wheel 1</span>
+    <div id="coachBar" role="status" aria-live="polite">
+      <span id="coachDot" class="coach-dot"></span>
+      <span id="coachText">Draw a circle on the floor to create Wheel 1</span>
       <button id="btnSmartEvade" type="button">Auto Bypass</button>
     </div>
   </div>
@@ -108,7 +112,7 @@
     </div>
 
     <div class="cockpit-main">
-      <div class="rc-cluster">
+      <div class="rc-cluster steer-cluster">
         <button class="rc-steer" type="button" data-drive="left" aria-label="Steer Left">
           <svg class="ic" viewBox="0 0 24 24"><polyline points="15 18 9 12 15 6"/></svg>
         </button>
@@ -117,7 +121,7 @@
         </button>
       </div>
 
-      <div class="rc-cluster">
+      <div class="rc-cluster pedal-cluster">
         <button class="rc-pedal" type="button" data-drive="reverse">
           <span>REV</span>
           <span class="pedal-sub">Back</span>
@@ -149,8 +153,13 @@
     </div>
 
     <div>
-      <div class="sec-label">Camera Source</div>
-      <div class="seg-row-2">
+      <div class="sec-label">Truck Size & Camera Source</div>
+      <div class="size-row">
+        <button id="btnSizeDown" type="button">Smaller -</button>
+        <span id="sizeLabel">Auto</span>
+        <button id="btnSizeUp" type="button">Bigger +</button>
+      </div>
+      <div class="seg-row-2" style="margin-top:8px">
         <button id="btnBackCam" class="primary" type="button">Back Camera</button>
         <button id="btnFrontCam" type="button">Front Camera</button>
       </div>
