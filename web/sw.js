@@ -1,4 +1,4 @@
-const CACHE_NAME = "turbo-ar-v5";
+const CACHE_NAME = "turbo-ar-v6";
 const STATIC_ASSETS = [
   "./",
   "./index.html",

@@ -170,6 +170,54 @@ body.truck-mode #drawCanvas {
   gap: 10px;
 }
 
+#crashFlash {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 18;
+  opacity: 0;
+  box-shadow: inset 0 0 80px rgba(232, 102, 98, 0.72);
+  transition: opacity 120ms ease-out;
+}
+
+#crashFlash.active {
+  opacity: 1;
+}
+
+.coin-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.coin-dot {
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: #f4be2a;
+  border: 1px solid rgba(255, 244, 196, 0.7);
+  flex-shrink: 0;
+}
+
+.coin-num {
+  font-size: 13px;
+  font-weight: 700;
+  color: #f8d873;
+  font-variant-numeric: tabular-nums;
+}
+
+.horn-pill {
+  border-color: rgba(244, 190, 42, 0.42);
+  color: #f7da84;
+}
+
+.horn-pill.held {
+  background: #f4be2a;
+  color: #161104;
+  border-color: #f4be2a;
+  transform: scale(0.94);
+}
+
 .speed-cluster {
   display: flex;
   align-items: baseline;

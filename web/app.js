@@ -55,6 +55,12 @@ const state = {
   coachAutoHideAt: 0,    // timestamp (ms) when idle coach pill fades out
   obsToastUntil: 0,      // brief obstacle toast timer (auto-dismisses after 2.2s)
   obsCooldownUntil: 0,   // prevent repeated nagging obstacle popups
+  soundOn: true,         // Web Audio synthesized engine, horn, coins, crash
+  lightsOn: true,        // headlights + roof bar + floor light beam
+  score: 0,              // +10 per collected 3D coin
+  bestScore: Number(localStorage.getItem("turbo_best_score") || 0),
+  shakeAmt: 0,           // subtle camera shake on crash/impact
+  lastCrashAt: 0,
   fpsSmooth: 60,
   lastFrameTime: performance.now(),
   obsTickTime: 0,
@@ -181,13 +187,15 @@ function updateCameraProjection() {
 
 function applyCameraTransform() {
   camAnchorSmooth.lerp(camAnchorOffset, 0.28);
+  const sx = state.shakeAmt > 0.01 ? (Math.random() - 0.5) * state.shakeAmt : 0;
+  const sy = state.shakeAmt > 0.01 ? (Math.random() - 0.5) * state.shakeAmt * 0.7 : 0;
   camera.position.set(
-    camBasePos.x + camAnchorSmooth.x,
-    camBasePos.y,
+    camBasePos.x + camAnchorSmooth.x + sx,
+    camBasePos.y + sy,
     camBasePos.z + camAnchorSmooth.z
   );
   camera.lookAt(
-    camBaseTarget.x + camAnchorSmooth.x,
+    camBaseTarget.x + camAnchorSmooth.x + sx * 0.5,
     camBaseTarget.y,
     camBaseTarget.z + camAnchorSmooth.z
   );
@@ -313,7 +321,15 @@ function updateDust(dt) {
 
 // Truck model parts
 let truckRoot = null;
-const truckParts = { bodyGroup: null, bodyMesh: null, wheels: [], springs: [], glows: [] };
+const truckParts = {
+  bodyGroup: null,
+  bodyMesh: null,
+  wheels: [],
+  springs: [],
+  glows: [],
+  brakeGlows: [],
+  headBeam: null,
+};
 const texLoader = new THREE.TextureLoader();
 const paintTextures = {
   yellow: texLoader.load("./assets/body_paint_yellow.png"),
@@ -344,6 +360,382 @@ function makeGlowSprite() {
   });
   return new THREE.Sprite(mat);
 }
+
+function makeBrakeGlowSprite() {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(32, 32, 1, 32, 32, 30);
+  grad.addColorStop(0, "rgba(255, 65, 60, 0.95)");
+  grad.addColorStop(0.45, "rgba(235, 35, 30, 0.42)");
+  grad.addColorStop(1, "rgba(220, 20, 20, 0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  return new THREE.Sprite(
+    new THREE.SpriteMaterial({
+      map: new THREE.CanvasTexture(c),
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      transparent: true,
+      opacity: 0.0,
+    })
+  );
+}
+
+function makeHeadlightBeamMesh() {
+  const c = document.createElement("canvas");
+  c.width = 128;
+  c.height = 256;
+  const g = c.getContext("2d");
+  const grad = g.createLinearGradient(0, 256, 0, 0);
+  grad.addColorStop(0, "rgba(255, 246, 210, 0.34)");
+  grad.addColorStop(0.55, "rgba(255, 246, 210, 0.12)");
+  grad.addColorStop(1, "rgba(255, 246, 210, 0.0)");
+  g.fillStyle = grad;
+  g.beginPath();
+  g.moveTo(46, 256);
+  g.lineTo(82, 256);
+  g.lineTo(126, 0);
+  g.lineTo(2, 0);
+  g.closePath();
+  g.fill();
+  const mesh = new THREE.Mesh(
+    new THREE.PlaneGeometry(4.4, 7.6),
+    new THREE.MeshBasicMaterial({
+      map: new THREE.CanvasTexture(c),
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      transparent: true,
+      opacity: 0.85,
+    })
+  );
+  mesh.rotation.x = -Math.PI / 2;
+  mesh.position.set(0, 0.05, -6.05);
+  return mesh;
+}
+
+function setLightsEnabled(on) {
+  state.lightsOn = on;
+  for (const sp of truckParts.glows) sp.visible = on;
+  if (truckParts.headBeam) truckParts.headBeam.visible = on;
+  const btn = document.getElementById("btnLights");
+  if (btn) btn.classList.toggle("toggled", on);
+}
+
+// =========================================================================
+// Procedural Real-Car Web Audio Sound Engine (Zero downloads, instant start)
+// =========================================================================
+const soundEngine = {
+  ctx: null,
+  engOsc1: null,
+  engOsc2: null,
+  engGain: null,
+  engFilter: null,
+  hornOsc1: null,
+  hornOsc2: null,
+  hornGain: null,
+  driftGain: null,
+  noiseBuf: null,
+
+  unlock() {
+    if (this.ctx) {
+      if (this.ctx.state === "suspended") this.ctx.resume().catch(() => {});
+      return;
+    }
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if (!AC) return;
+    const ctx = new AC();
+    this.ctx = ctx;
+
+    // Shared white noise buffer for tire screech + crash crunch
+    const sr = ctx.sampleRate;
+    const buf = ctx.createBuffer(1, sr * 1.2, sr);
+    const data = buf.getChannelData(0);
+    for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+    this.noiseBuf = buf;
+
+    // Continuous dual-oscillator Engine RPM synth
+    const flt = ctx.createBiquadFilter();
+    flt.type = "lowpass";
+    flt.frequency.value = 180;
+    const eg = ctx.createGain();
+    eg.gain.value = 0.0;
+    const o1 = ctx.createOscillator();
+    o1.type = "sawtooth";
+    o1.frequency.value = 52;
+    const o2 = ctx.createOscillator();
+    o2.type = "triangle";
+    o2.frequency.value = 104;
+    o1.connect(flt);
+    o2.connect(flt);
+    flt.connect(eg);
+    eg.connect(ctx.destination);
+    o1.start();
+    o2.start();
+    this.engOsc1 = o1;
+    this.engOsc2 = o2;
+    this.engFilter = flt;
+    this.engGain = eg;
+
+    // Dual-tone real automotive horn (410 Hz + 515 Hz)
+    const hg = ctx.createGain();
+    hg.gain.value = 0.0;
+    const hFlt = ctx.createBiquadFilter();
+    hFlt.type = "lowpass";
+    hFlt.frequency.value = 1700;
+    const ho1 = ctx.createOscillator();
+    ho1.type = "sawtooth";
+    ho1.frequency.value = 410;
+    const ho2 = ctx.createOscillator();
+    ho2.type = "sawtooth";
+    ho2.frequency.value = 515;
+    ho1.connect(hFlt);
+    ho2.connect(hFlt);
+    hFlt.connect(hg);
+    hg.connect(ctx.destination);
+    ho1.start();
+    ho2.start();
+    this.hornGain = hg;
+
+    // Filtered tire-screech loop for hard drifting
+    const ns = ctx.createBufferSource();
+    ns.buffer = buf;
+    ns.loop = true;
+    const bf = ctx.createBiquadFilter();
+    bf.type = "bandpass";
+    bf.frequency.value = 1450;
+    bf.Q.value = 3.2;
+    const dg = ctx.createGain();
+    dg.gain.value = 0.0;
+    ns.connect(bf);
+    bf.connect(dg);
+    dg.connect(ctx.destination);
+    ns.start();
+    this.driftGain = dg;
+  },
+
+  updateEngine(speed, drifting, boosting, active) {
+    if (!this.ctx || !this.engGain) return;
+    const t = this.ctx.currentTime;
+    if (!state.soundOn || !active) {
+      this.engGain.gain.setTargetAtTime(0, t, 0.08);
+      this.driftGain.gain.setTargetAtTime(0, t, 0.05);
+      return;
+    }
+    const spd = Math.abs(speed);
+    const rpmNorm = Math.min(1.6, spd / 12.0 + (boosting ? 0.35 : 0));
+    const baseHz = 46 + rpmNorm * 82 + (state.speedLevel - 1) * 8;
+    this.engOsc1.frequency.setTargetAtTime(baseHz, t, 0.04);
+    this.engOsc2.frequency.setTargetAtTime(baseHz * 2.02, t, 0.04);
+    this.engFilter.frequency.setTargetAtTime(170 + rpmNorm * 380, t, 0.05);
+    const vol = Math.min(0.095, 0.02 + Math.min(1, spd / 10) * 0.055 + (boosting ? 0.02 : 0));
+    this.engGain.gain.setTargetAtTime(vol, t, 0.06);
+    this.driftGain.gain.setTargetAtTime(drifting ? 0.045 : 0, t, 0.04);
+  },
+
+  setHorn(on) {
+    this.unlock();
+    if (!this.ctx || !this.hornGain) return;
+    const t = this.ctx.currentTime;
+    this.hornGain.gain.setTargetAtTime(on && state.soundOn ? 0.085 : 0, t, 0.015);
+  },
+
+  playCoin() {
+    this.unlock();
+    if (!this.ctx || !state.soundOn) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const playTone = (freq, start, dur, vol) => {
+      const osc = ctx.createOscillator();
+      const g = ctx.createGain();
+      osc.type = "sine";
+      osc.frequency.setValueAtTime(freq, start);
+      g.gain.setValueAtTime(vol, start);
+      g.gain.exponentialRampToValueAtTime(0.001, start + dur);
+      osc.connect(g);
+      g.connect(ctx.destination);
+      osc.start(start);
+      osc.stop(start + dur);
+    };
+    playTone(987.77, t, 0.14, 0.12);         // B5
+    playTone(1318.51, t + 0.065, 0.24, 0.12); // E6 sparkle
+  },
+
+  playCrash() {
+    this.unlock();
+    if (!this.ctx || !state.soundOn) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    // Heavy sub-bass thump
+    const osc = ctx.createOscillator();
+    const og = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(145, t);
+    osc.frequency.exponentialRampToValueAtTime(34, t + 0.28);
+    og.gain.setValueAtTime(0.32, t);
+    og.gain.exponentialRampToValueAtTime(0.001, t + 0.30);
+    osc.connect(og);
+    og.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.32);
+
+    // Metallic crunch noise burst
+    if (this.noiseBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const flt = ctx.createBiquadFilter();
+      flt.type = "bandpass";
+      flt.frequency.setValueAtTime(750, t);
+      flt.Q.value = 1.2;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.24, t);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.25);
+      src.connect(flt);
+      flt.connect(ng);
+      ng.connect(ctx.destination);
+      src.start(t);
+      src.stop(t + 0.27);
+    }
+  },
+};
+
+function triggerCrash(label = "Impact!") {
+  const nowMs = performance.now();
+  if (nowMs - state.lastCrashAt < 900) return;
+  state.lastCrashAt = nowMs;
+  state.shakeAmt = 0.95;
+  soundEngine.playCrash();
+  if (navigator.vibrate) try { navigator.vibrate([35, 30, 50]); } catch (_e) {}
+  const flash = document.getElementById("crashFlash");
+  if (flash) {
+    flash.classList.add("active");
+    setTimeout(() => flash.classList.remove("active"), 180);
+  }
+  state.coachAutoHideAt = nowMs + 1400;
+  coachText.textContent = label;
+  coachBar.className = "warn";
+}
+
+// =========================================================================
+// 3D Floating Spinning Golden Coins (+10 Points Each!)
+// =========================================================================
+const coins = {
+  items: [],      // { group, mesh, shadow, x, z, phase }
+  popups: [],     // { x, y, text, age, life }
+  geoDisc: new THREE.CylinderGeometry(0.68, 0.68, 0.14, 24),
+  geoRim: new THREE.TorusGeometry(0.66, 0.08, 8, 24),
+  matGold: new THREE.MeshStandardMaterial({
+    color: 0xffc824,
+    emissive: 0x6b4500,
+    emissiveIntensity: 0.45,
+    metalness: 0.88,
+    roughness: 0.18,
+  }),
+  matShadow: new THREE.MeshBasicMaterial({
+    color: 0x000000,
+    transparent: true,
+    opacity: 0.28,
+    depthWrite: false,
+  }),
+  geoShadow: new THREE.CircleGeometry(0.55, 16),
+
+  makeCoin(wx, wz) {
+    const group = new THREE.Group();
+    const disc = new THREE.Mesh(this.geoDisc, this.matGold);
+    disc.rotation.z = Math.PI / 2;
+    const rim = new THREE.Mesh(this.geoRim, this.matGold);
+    rim.rotation.y = Math.PI / 2;
+    group.add(disc);
+    group.add(rim);
+    group.position.set(wx, 1.15, wz);
+    scene.add(group);
+
+    const sh = new THREE.Mesh(this.geoShadow, this.matShadow);
+    sh.rotation.x = -Math.PI / 2;
+    sh.position.set(wx, 0.02, wz);
+    scene.add(sh);
+
+    this.items.push({ group, shadow: sh, x: wx, z: wz, phase: Math.random() * Math.PI * 2 });
+  },
+
+  clear() {
+    for (const c of this.items) {
+      scene.remove(c.group);
+      scene.remove(c.shadow);
+    }
+    this.items = [];
+    this.popups = [];
+  },
+
+  spawnWave(count = 6) {
+    const f = truck.forwardVec();
+    const r = truck.rightVec();
+    const padX = state.isLandscape ? 14 : 9.5;
+    for (let i = 0; i < count; i++) {
+      let wx, wz;
+      if (i < 3) {
+        // Place inviting starter line of coins curving ahead of the truck!
+        const dist = 5.5 + i * 3.8;
+        const lat = (i - 1) * 2.2;
+        wx = truck.x + f.x * dist + r.x * lat;
+        wz = truck.z + f.z * dist + r.z * lat;
+      } else {
+        wx = camAnchorSmooth.x + (Math.random() - 0.5) * 2 * padX;
+        wz = -14.0 + Math.random() * 17.0;
+      }
+      wx = Math.max(camAnchorSmooth.x - padX, Math.min(camAnchorSmooth.x + padX, wx));
+      wz = Math.max(-16.5, Math.min(4.5, wz));
+      if (Math.hypot(wx - truck.x, wz - truck.z) < 3.2) continue;
+      if (this.items.some((o) => Math.hypot(o.x - wx, o.z - wz) < 2.6)) continue;
+      this.makeCoin(wx, wz);
+    }
+  },
+
+  update(dt, nowSec) {
+    if (state.mode !== "truck") return;
+    if (this.items.length < 4) this.spawnWave(5);
+
+    const pickupR = Math.max(2.0, 2.35 * truck.scale);
+    for (let i = this.items.length - 1; i >= 0; i--) {
+      const c = this.items[i];
+      c.group.rotation.y += dt * 3.4;
+      const bob = 1.05 + Math.sin(nowSec * 3.8 + c.phase) * 0.22;
+      c.group.position.y = bob * Math.max(0.75, truck.scale * 0.9);
+      const sScale = 0.85 + Math.sin(nowSec * 3.8 + c.phase) * 0.1;
+      c.shadow.scale.setScalar(sScale * Math.max(0.75, truck.scale * 0.85));
+
+      const dist = Math.hypot(truck.x - c.x, truck.z - c.z);
+      if (dist <= pickupR) {
+        // Collected! +10 points!
+        state.score += 10;
+        if (state.score > state.bestScore) {
+          state.bestScore = state.score;
+          try { localStorage.setItem("turbo_best_score", String(state.bestScore)); } catch (_e) {}
+        }
+        soundEngine.playCoin();
+        if (navigator.vibrate) try { navigator.vibrate(14); } catch (_e) {}
+        const sp = tableToScreen(c.x, c.z, c.group.position.y + 0.5);
+        sketch.emitRingSparks(sp.x, sp.y, 18, 20);
+        this.popups.push({ x: sp.x, y: sp.y, text: "+10", age: 0, life: 0.85 });
+
+        scene.remove(c.group);
+        scene.remove(c.shadow);
+        this.items.splice(i, 1);
+        const sb = document.getElementById("scoreBox");
+        if (sb) sb.textContent = String(state.score);
+      }
+    }
+
+    // Update rising "+10" floating popups
+    for (let i = this.popups.length - 1; i >= 0; i--) {
+      const p = this.popups[i];
+      p.age += dt;
+      p.y -= dt * 52;
+      if (p.age >= p.life) this.popups.splice(i, 1);
+    }
+  },
+};
 
 function applyTruckPaint(variant) {
   state.paint = variant === "red" ? "red" : "yellow";
@@ -411,6 +803,18 @@ new GLTFLoader().load(
         truckParts.bodyGroup.add(sp);
         truckParts.glows.push(sp);
       }
+      // Real crimson brake-light glow sprites on the rear bumper
+      for (const bx of [-0.74, 0.74]) {
+        const bSp = makeBrakeGlowSprite();
+        bSp.position.set(bx, 2.18, 2.24);
+        bSp.scale.set(0.75, 0.75, 1);
+        truckParts.bodyGroup.add(bSp);
+        truckParts.brakeGlows.push(bSp);
+      }
+      // Soft floor headlight beam cone ahead of the truck
+      truckParts.headBeam = makeHeadlightBeamMesh();
+      truckRoot.add(truckParts.headBeam);
+      setLightsEnabled(state.lightsOn);
     }
     truckRoot.add(model);
     truckRoot.visible = false;
@@ -575,14 +979,19 @@ const truck = {
     let nx = this.x + (f.x * this.speed + r.x * slipLat) * dt;
     let nz = this.z + (f.z * this.speed + r.z * slipLat) * dt;
 
-    // Generous open driving arena with smooth camera-follow clamp (NEVER freezes speed to 0!)
+    // Generous open driving arena with real impact thud when slamming edge at high speed!
     const padX = state.isLandscape ? 22.0 : 16.0;
     const minZ = -21.0;
     const maxZ = 8.0;
-    if (nx < camAnchorSmooth.x - padX) nx = camAnchorSmooth.x - padX;
-    if (nx > camAnchorSmooth.x + padX) nx = camAnchorSmooth.x + padX;
-    if (nz < minZ) nz = minZ;
-    if (nz > maxZ) nz = maxZ;
+    let hitWall = false;
+    if (nx < camAnchorSmooth.x - padX) { nx = camAnchorSmooth.x - padX; hitWall = true; }
+    if (nx > camAnchorSmooth.x + padX) { nx = camAnchorSmooth.x + padX; hitWall = true; }
+    if (nz < minZ) { nz = minZ; hitWall = true; }
+    if (nz > maxZ) { nz = maxZ; hitWall = true; }
+    if (hitWall && Math.abs(this.speed) > 4.2) {
+      triggerCrash("Crash!");
+      this.speed = -this.speed * 0.25; // slight real bumper recoil
+    }
 
     this.distance += Math.hypot(nx - this.x, nz - this.z);
     this.x = nx;
@@ -653,6 +1062,12 @@ function syncTruckMesh(alpha = 1, extraScale = 1) {
   }
   for (let i = 0; i < truckParts.springs.length; i++) {
     truckParts.springs[i].scale.y = Math.max(0.55, Math.min(1.5, 1 + truck.springs[i].pos * 1.2));
+  }
+
+  // Reactive crimson brake lights glow brightly when holding BRAKE or reversing
+  const brakingNow = state.driveKeys.brake || state.driveKeys.reverse || truck.speed < -0.2;
+  for (const bg of truckParts.brakeGlows) {
+    bg.material.opacity = brakingNow ? 0.95 : 0.14;
   }
 
   contactBlob.position.set(truck.x, 0.015, truck.z);
@@ -884,6 +1299,9 @@ function triggerTruckTransform(w1, w2, facing) {
   if (truckRoot) truckRoot.visible = true;
   shadowPlane.visible = true;
   contactBlob.visible = true;
+  state.score = 0;
+  coins.clear();
+  coins.spawnWave(6);
   updateHUD();
 }
 
@@ -896,7 +1314,7 @@ function spawnInstantTruck() {
   if (state.camActive) obstacle.calibrate();
   state.mode = "truck";
   state.spawnPause = 0.15;
-  state.coachAutoHideAt = performance.now() + 3200;
+  state.coachAutoHideAt = performance.now() + 2600;
   state.autoDriveOrigin = { x: truck.x, z: truck.z };
   document.body.classList.add("truck-mode");
   if (truckRoot) truckRoot.visible = true;
@@ -905,6 +1323,9 @@ function spawnInstantTruck() {
   syncTruckMesh(1, 1);
   const sp = tableToScreen(truck.x, truck.z, 0);
   spotAnchor.pinAt(sp.x, sp.y);
+  state.score = 0;
+  coins.clear();
+  coins.spawnWave(6);
   truck.drive();
   updateHUD();
 }
@@ -918,6 +1339,9 @@ function resetToDrawMode() {
   state.spotPickMode = false;
   document.body.classList.remove("spot-pick-mode");
   spotAnchor.reset();
+  coins.clear();
+  soundEngine.setHorn(false);
+  soundEngine.updateEngine(0, false, false, false);
   Object.keys(state.driveKeys).forEach((k) => { state.driveKeys[k] = false; });
   document.querySelectorAll(".held").forEach((el) => el.classList.remove("held"));
   sketch.clear();
@@ -1088,6 +1512,23 @@ function renderSketchOverlay(dt, nowSec) {
     dctx.beginPath();
     dctx.arc(sp.x, sp.y, 1.5 + 2.8 * f, 0, Math.PI * 2);
     dctx.fill();
+  }
+
+  // Rising golden "+10" popups for collected coins
+  if (coins.popups.length > 0) {
+    dctx.save();
+    dctx.font = "700 20px Inter, 'Segoe UI', system-ui, sans-serif";
+    dctx.textAlign = "center";
+    for (const p of coins.popups) {
+      const f = 1 - p.age / p.life;
+      dctx.globalAlpha = Math.max(0, f);
+      dctx.strokeStyle = "rgba(14, 16, 19, 0.85)";
+      dctx.lineWidth = 4;
+      dctx.strokeText(p.text, p.x, p.y);
+      dctx.fillStyle = "#ffe066";
+      dctx.fillText(p.text, p.x, p.y);
+    }
+    dctx.restore();
   }
 }
 
@@ -2007,16 +2448,39 @@ function updateHUD() {
 
   const sizeLbl = document.getElementById("sizeLabel");
   if (sizeLbl) sizeLbl.textContent = Math.abs(state.sizeMul - 1) < 0.04 ? "Auto" : `${Math.round(state.sizeMul * 100)}%`;
+  const sb = document.getElementById("scoreBox");
+  if (sb) sb.textContent = String(state.score);
+  const ss = document.getElementById("stScore");
+  if (ss) ss.textContent = `${state.score} / ${state.bestScore}`;
   document.getElementById("stCam").textContent = state.camLabel;
-  document.getElementById("stObs").textContent = !state.obsOn ? "Off" : obstacle.blocked ? "OBSTACLE!" : "Clear";
   syncToggleButtons();
 }
 
 // =========================================================================
 // Wire UI Controls
 // =========================================================================
-document.getElementById("btnStartCam").addEventListener("click", () => startCamera("environment"));
-document.getElementById("btnStartDemo").addEventListener("click", startDemoMode);
+document.getElementById("btnStartCam").addEventListener("click", () => { soundEngine.unlock(); startCamera("environment"); });
+document.getElementById("btnStartDemo").addEventListener("click", () => { soundEngine.unlock(); startDemoMode(); });
+document.getElementById("btnAudio").addEventListener("click", () => {
+  soundEngine.unlock();
+  state.soundOn = !state.soundOn;
+  const on = state.soundOn;
+  document.getElementById("btnAudio").classList.toggle("toggled", on);
+  document.getElementById("icSoundOn").style.display = on ? "block" : "none";
+  document.getElementById("icSoundOff").style.display = on ? "none" : "block";
+});
+document.getElementById("btnLights").addEventListener("click", () => {
+  setLightsEnabled(!state.lightsOn);
+});
+const btnHorn = document.getElementById("btnHorn");
+if (btnHorn) {
+  const honkOn = (e) => { e.preventDefault(); btnHorn.classList.add("held"); soundEngine.setHorn(true); if (navigator.vibrate) try { navigator.vibrate(15); } catch (_e) {} };
+  const honkOff = () => { btnHorn.classList.remove("held"); soundEngine.setHorn(false); };
+  btnHorn.addEventListener("pointerdown", honkOn);
+  btnHorn.addEventListener("pointerup", honkOff);
+  btnHorn.addEventListener("pointercancel", honkOff);
+  btnHorn.addEventListener("lostpointercapture", honkOff);
+}
 document.getElementById("btnBackCam").addEventListener("click", () => startCamera("environment"));
 document.getElementById("btnFrontCam").addEventListener("click", () => startCamera("user"));
 document.getElementById("btnFlipCam").addEventListener("click", () =>
@@ -2111,6 +2575,7 @@ document.querySelectorAll("[data-drive]").forEach((btn) => {
 
   const press = (e) => {
     e.preventDefault();
+    soundEngine.unlock();
     try { btn.setPointerCapture(e.pointerId); } catch (_err) {}
     activePointers.add(e.pointerId);
     btn.classList.add("held");
@@ -2161,13 +2626,18 @@ window.addEventListener("keydown", (ev) => {
   } else if ((ev.key === "+" || ev.key === "=") && !ev.repeat) {
     state.speedLevel = Math.min(4, state.speedLevel + 1);
     updateHUD();
-  } else if (ev.key === "-" && !ev.repeat) {
+  } else if ((ev.key === "h" || ev.key === "H") && !ev.repeat) {
+    soundEngine.setHorn(true);
+  } else if ((ev.key === "l" || ev.key === "L") && !ev.repeat) {
+    setLightsEnabled(!state.lightsOn);
+  } else if ((ev.key === "-") && !ev.repeat) {
     state.speedLevel = Math.max(1, state.speedLevel - 1);
     updateHUD();
   }
 });
 window.addEventListener("keyup", (ev) => {
   if (KEY_MAP[ev.key]) state.driveKeys[KEY_MAP[ev.key]] = false;
+  if (ev.key === "h" || ev.key === "H") soundEngine.setHorn(false);
 });
 
 // =========================================================================
@@ -2196,6 +2666,9 @@ function loop(nowMs) {
   }
 
   updateDriving(dt);
+  coins.update(dt, nowMs / 1000);
+  if (state.shakeAmt > 0.01) state.shakeAmt = Math.max(0, state.shakeAmt - dt * 3.8);
+  soundEngine.updateEngine(truck.speed, truck.isDrifting, state.driveKeys.boost, state.mode === "truck");
   updateDust(dt);
   renderRoadOverlay(nowMs / 1000);
   renderSketchOverlay(dt, nowMs / 1000);

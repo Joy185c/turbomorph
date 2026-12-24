@@ -39,6 +39,9 @@
     </div>
   </div>
 
+  <!-- Crash Vignette Flash (subtle visual feedback on impact) -->
+  <div id="crashFlash"></div>
+
   <!-- Top HUD: Premium Minimal Racing Strip -->
   <div class="top-hud">
     <div class="hud-group">
@@ -49,11 +52,20 @@
           <span class="speed-unit">KM/H</span>
         </div>
         <span class="divider"></span>
+        <div class="coin-chip" title="Coins Collected (+10 each)">
+          <span class="coin-dot"></span>
+          <span id="scoreBox" class="coin-num">0</span>
+        </div>
+        <span class="divider hz-divider"></span>
         <span id="hzBox" class="hz-pill">-- HZ</span>
       </div>
     </div>
 
     <div class="hud-group">
+      <button id="btnAudio" class="glass-btn icon-only toggled" type="button" title="Sound On/Off" aria-label="Toggle Sound">
+        <svg id="icSoundOn" class="ic" viewBox="0 0 24 24"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        <svg id="icSoundOff" class="ic" viewBox="0 0 24 24" style="display:none"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><line x1="23" y1="9" x2="17" y2="15"/><line x1="17" y1="9" x2="23" y2="15"/></svg>
+      </button>
       <button id="btnSpotPin" class="glass-btn" type="button" title="Tap a floor spot to pin truck" style="display:none">
         <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
         <span class="btn-lbl-sm">Pin</span>
@@ -105,6 +117,11 @@
   <!-- Bottom Video-Game Driving Cockpit -->
   <div id="rcHud">
     <div class="cockpit-top">
+      <button id="btnHorn" class="horn-pill" type="button" aria-label="Car Horn">
+        <svg class="ic" viewBox="0 0 24 24" style="width:14px;height:14px"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.5 8.5a5 5 0 0 1 0 7"/></svg>
+        <span>HORN</span>
+      </button>
+      <button id="btnLights" class="toggled" type="button">LIGHTS</button>
       <button id="btnCruise" type="button">AUTO</button>
       <button id="btnRoadQuick" class="toggled" type="button">ROAD</button>
       <button id="btnHandQuick" type="button">HAND RC</button>
@@ -218,10 +235,10 @@
     <div>
       <div class="sec-label">Live Telemetry</div>
       <div class="telemetry-grid">
+        <div class="stat-card"><div class="stat-k">Score / Best</div><div class="stat-v" id="stScore">0 / 0</div></div>
         <div class="stat-card"><div class="stat-k">Refresh Rate</div><div class="stat-v" id="stFps">-- Hz</div></div>
         <div class="stat-card"><div class="stat-k">Camera</div><div class="stat-v" id="stCam">Idle</div></div>
         <div class="stat-card"><div class="stat-k">Hand AI</div><div class="stat-v" id="stHand">Off</div></div>
-        <div class="stat-card"><div class="stat-k">Obstacle Radar</div><div class="stat-v" id="stObs">Clear</div></div>
       </div>
     </div>
   </div>
