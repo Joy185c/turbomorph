@@ -1,0 +1,24 @@
+# Python virtual environment & caches
+.venv/
+__pycache__/
+*.py[cod]
+*$py.class
+.pytest_cache/
+
+# Local logs, temporary TLS certs/keys, and test screenshots
+logs/
+*.pem
+*.key
+*.log
+
+# Large downloaded binary model (re-download with scripts/download_models.py)
+assets/models/hand_landmarker.task
+
+# Local machine calibration data
+calibration_data.json
+
+# OS & editor files
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

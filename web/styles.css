@@ -1,0 +1,558 @@
+:root {
+  --bg: #0e1013;
+  --hud: rgba(20, 23, 27, 0.84);
+  --hud-solid: #14171b;
+  --surface: #1c2025;
+  --surface-active: #282e36;
+  --hairline: rgba(255, 255, 255, 0.08);
+  --text: #e8eaed;
+  --text-2: #9aa0a6;
+  --muted: #6b7178;
+  --accent: #00a8ff;
+  --accent-ink: #060e14;
+  --ok: #5cc88c;
+  --warn: #e8b24c;
+  --err: #ec6460;
+  --safe-t: env(safe-area-inset-top, 0px);
+  --safe-b: env(safe-area-inset-bottom, 0px);
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: var(--bg);
+  color: var(--text);
+  font-family: Inter, "Segoe UI", system-ui, -apple-system, sans-serif;
+  user-select: none;
+  touch-action: none;
+}
+
+/* ---- Fullscreen Edge-to-Edge Layers ---- */
+#camVideo,
+#fallbackTable,
+#roadCanvas,
+#glCanvas,
+#drawCanvas {
+  position: fixed;
+  inset: 0;
+  width: 100vw;
+  height: 100dvh;
+  display: block;
+}
+
+#camVideo {
+  object-fit: cover;
+  z-index: 1;
+  background: var(--bg);
+}
+
+#camVideo.mirrored {
+  transform: scaleX(-1);
+}
+
+#fallbackTable {
+  z-index: 1;
+  display: none;
+}
+
+#roadCanvas {
+  z-index: 2;
+  pointer-events: none;
+}
+
+#glCanvas {
+  z-index: 3;
+  pointer-events: none;
+}
+
+#drawCanvas {
+  z-index: 4;
+  touch-action: none;
+  cursor: crosshair;
+}
+
+body.truck-mode #drawCanvas {
+  pointer-events: none;
+}
+
+/* ---- One-Time Camera Gate ---- */
+#startGate {
+  position: fixed;
+  inset: 0;
+  background: rgba(14, 16, 19, 0.90);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+
+#startGate.hidden {
+  display: none;
+}
+
+.gate-card {
+  width: min(360px, 100%);
+  background: var(--hud-solid);
+  border: 1px solid var(--hairline);
+  border-radius: 16px;
+  padding: 24px;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  text-align: center;
+}
+
+.gate-title {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.gate-sub {
+  font-size: 14px;
+  color: var(--text-2);
+  line-height: 1.5;
+}
+
+.gate-actions {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+/* ---- Top HUD ---- */
+.top-hud {
+  position: fixed;
+  top: calc(12px + var(--safe-t));
+  left: calc(12px + var(--safe-l));
+  right: calc(12px + var(--safe-r));
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+.hud-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.status-chip {
+  height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  background: var(--hud);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--hairline);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.brand-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--ok);
+  flex-shrink: 0;
+}
+.brand-dot.warn { background: var(--warn); }
+.brand-dot.err { background: var(--err); }
+
+.brand-name {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+}
+
+.divider {
+  width: 1px;
+  height: 16px;
+  background: var(--hairline);
+  flex-shrink: 0;
+}
+
+#speedBox, #hzBox {
+  font-size: 12px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+#hzBox {
+  color: var(--text-2);
+  font-weight: 600;
+}
+
+/* ---- Buttons ---- */
+button {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 12px;
+  border-radius: 12px;
+  border: 1px solid var(--hairline);
+  background: var(--hud);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  color: var(--text);
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: background 150ms ease-out, border-color 150ms ease-out;
+}
+
+button:hover { background: var(--surface); }
+button:active { background: var(--surface-active); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+button.icon-only { width: 44px; padding: 0; }
+button.primary {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+button.primary:hover { background: #1db4ff; }
+button.toggled { border-color: var(--accent); color: var(--accent); }
+button.brake-btn { border-color: rgba(236, 100, 96, 0.48); color: #f5b3b1; }
+button.ghost { background: var(--surface); }
+
+svg.ic {
+  width: 18px;
+  height: 18px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.9;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  flex-shrink: 0;
+}
+
+/* ---- Coach & Obstacle Detour Advisor ---- */
+#advisorWrap {
+  position: fixed;
+  top: calc(64px + var(--safe-t));
+  left: 12px;
+  right: 12px;
+  display: flex;
+  justify-content: center;
+  z-index: 21;
+  pointer-events: none;
+}
+
+#coachBar {
+  max-width: 560px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: var(--hud);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--hairline);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.45;
+  color: var(--text);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  text-align: center;
+  pointer-events: auto;
+}
+
+#coachBar.warn {
+  border-color: var(--warn);
+  color: var(--warn);
+  background: rgba(20, 23, 27, 0.94);
+}
+
+#btnSmartEvade {
+  display: none;
+  min-height: 36px;
+  padding: 0 12px;
+  border-radius: 8px;
+  background: var(--ok);
+  color: #07140d;
+  border-color: var(--ok);
+  font-weight: 700;
+}
+
+#btnSmartEvade.show { display: inline-flex; }
+
+/* ---- Drawing Dock ---- */
+#drawDock {
+  position: fixed;
+  bottom: calc(16px + var(--safe-b));
+  left: calc(12px + var(--safe-l));
+  right: calc(12px + var(--safe-r));
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+#drawDock.hidden { display: none; }
+
+.steps-row {
+  display: flex;
+  gap: 8px;
+  padding: 6px 12px;
+  border-radius: 12px;
+  background: var(--hud);
+  border: 1px solid var(--hairline);
+  font-size: 12px;
+  color: var(--muted);
+}
+
+.step-pill.done { color: var(--ok); font-weight: 600; }
+.step-pill.now { color: var(--text); font-weight: 600; }
+
+.dock-btns {
+  display: flex;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+/* ---- Full Video-Game Driving Cockpit ---- */
+#rcHud {
+  position: fixed;
+  bottom: calc(12px + var(--safe-b));
+  left: calc(12px + var(--safe-l));
+  right: calc(12px + var(--safe-r));
+  display: none;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 20;
+  pointer-events: none;
+}
+
+#rcHud.active { display: flex; }
+
+.cockpit-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.gear-box {
+  display: inline-flex;
+  align-items: center;
+  background: var(--hud);
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  overflow: hidden;
+  height: 44px;
+}
+
+.gear-box button {
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  min-width: 44px;
+  min-height: 44px;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+#gearLabel {
+  padding: 0 10px;
+  font-size: 12px;
+  font-weight: 700;
+  white-space: nowrap;
+  border-left: 1px solid var(--hairline);
+  border-right: 1px solid var(--hairline);
+}
+
+.cockpit-main {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+}
+
+.rc-cluster {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: auto;
+}
+
+.rc-steer {
+  width: 60px;
+  height: 56px;
+  border-radius: 12px;
+}
+
+.rc-pedal {
+  min-width: 58px;
+  height: 56px;
+  padding: 0 12px;
+  border-radius: 12px;
+  font-size: 12px;
+  font-weight: 700;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.rc-pedal.drive-main {
+  min-width: 72px;
+  height: 64px;
+  font-size: 13px;
+}
+
+.rc-steer.held,
+.rc-pedal.held {
+  background: var(--accent);
+  color: var(--accent-ink);
+  border-color: var(--accent);
+}
+
+.pedal-sub {
+  font-size: 10px;
+  font-weight: 500;
+  opacity: 0.85;
+}
+
+/* ---- Settings Sheet ---- */
+#sheetBackdrop {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.45);
+  z-index: 30;
+  display: none;
+}
+
+#sheetBackdrop.open { display: block; }
+
+#sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  max-height: 82dvh;
+  overflow-y: auto;
+  background: var(--hud-solid);
+  border-top: 1px solid var(--hairline);
+  border-radius: 16px 16px 0 0;
+  padding: 20px 20px calc(24px + var(--safe-b));
+  z-index: 31;
+  transform: translateY(105%);
+  transition: transform 200ms ease-out;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  touch-action: pan-y;
+}
+
+#sheet.open { transform: translateY(0); }
+
+@media (min-width: 768px) {
+  #sheet {
+    left: auto;
+    right: 16px;
+    bottom: 16px;
+    width: 380px;
+    border: 1px solid var(--hairline);
+    border-radius: 16px;
+  }
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.sheet-title {
+  font-size: 16px;
+  font-weight: 600;
+}
+
+.sec-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+  margin-bottom: 8px;
+}
+
+.seg-row-2 {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.toggle-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+  font-size: 13px;
+}
+
+.toggle-sub {
+  font-size: 11px;
+  color: var(--text-2);
+  margin-top: 4px;
+}
+
+.telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 8px;
+}
+
+.stat-card {
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--surface);
+  border: 1px solid var(--hairline);
+}
+
+.stat-k { font-size: 11px; color: var(--muted); }
+.stat-v { font-size: 13px; font-weight: 600; margin-top: 4px; }
+
+@media (max-width: 480px) {
+  .hz-divider, #hzBox { display: none; }
+  .rc-steer { width: 52px; height: 52px; }
+  .rc-pedal { min-width: 50px; height: 52px; padding: 0 8px; font-size: 11px; }
+  .rc-pedal.drive-main { min-width: 62px; height: 58px; }
+}

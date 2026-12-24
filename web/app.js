@@ -1,0 +1,1844 @@
+import * as THREE from "three";
+import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+
+// =========================================================================
+// DOM References
+// =========================================================================
+const videoEl = document.getElementById("camVideo");
+const fallbackCanvas = document.getElementById("fallbackTable");
+const roadCanvas = document.getElementById("roadCanvas");
+const glCanvas = document.getElementById("glCanvas");
+const drawCanvas = document.getElementById("drawCanvas");
+const rctx = roadCanvas.getContext("2d");
+const dctx = drawCanvas.getContext("2d");
+
+const startGate = document.getElementById("startGate");
+const statusDot = document.getElementById("statusDot");
+const speedBox = document.getElementById("speedBox");
+const hzBox = document.getElementById("hzBox");
+const coachBar = document.getElementById("coachBar");
+const coachText = document.getElementById("coachText");
+const btnSmartEvade = document.getElementById("btnSmartEvade");
+const drawDock = document.getElementById("drawDock");
+const rcHud = document.getElementById("rcHud");
+const gearLabel = document.getElementById("gearLabel");
+const sheet = document.getElementById("sheet");
+const sheetBackdrop = document.getElementById("sheetBackdrop");
+
+// Offscreen analysis canvas for ultra-fast tabletop obstacle detection (~10 Hz)
+const obsCanvas = document.createElement("canvas");
+obsCanvas.width = 320;
+obsCanvas.height = 180;
+const obsCtx = obsCanvas.getContext("2d", { willReadFrequently: true });
+
+// =========================================================================
+// App State
+// =========================================================================
+const state = {
+  camActive: false,
+  camFacing: "environment",
+  camStream: null,
+  camLabel: "Demo table",
+  mode: "draw",          // "draw" | "transform" | "truck"
+  paint: "yellow",       // "yellow" | "red"
+  roadOn: true,
+  obsOn: true,
+  voiceOn: true,
+  handOn: false,
+  handStatus: "Off",
+  cruiseOn: false,
+  speedLevel: 2,         // 1..4
+  fpsSmooth: 60,
+  lastFrameTime: performance.now(),
+  obsTickTime: 0,
+  evadeTimer: 0,
+  evadeSide: "right",
+  wasBlocked: false,
+  lastSpokenAt: 0,
+  transformT: 0,
+  spawnPause: 0,
+  autoDriveOrigin: null,
+  driveKeys: {
+    left: false,
+    right: false,
+    drive: false,
+    reverse: false,
+    brake: false,
+    boost: false,
+  },
+};
+
+const GEAR_MULT = { 1: 0.60, 2: 1.00, 3: 1.45, 4: 2.00 };
+const WHEEL_RADIUS_UNITS = 0.95;
+const WHEELBASE_UNITS = 3.1;
+
+// Register PWA Service Worker for instant repeat loads & mobile home-screen install
+if ("serviceWorker" in navigator) {
+  window.addEventListener("load", () => {
+    navigator.serviceWorker.register("./sw.js").catch(() => {});
+  });
+}
+
+// =========================================================================
+// One-Euro Filter (smooth air-drawing fingertip with minimal lag)
+// =========================================================================
+class OneEuro {
+  constructor(minCutoff = 1.6, beta = 0.025, dCutoff = 1.0) {
+    this.minCutoff = minCutoff;
+    this.beta = beta;
+    this.dCutoff = dCutoff;
+    this.x = null;
+    this.dx = 0;
+    this.tPrev = null;
+  }
+  alpha(cutoff, dt) {
+    const tau = 1 / (2 * Math.PI * cutoff);
+    return 1 / (1 + tau / dt);
+  }
+  reset() {
+    this.x = null;
+    this.dx = 0;
+    this.tPrev = null;
+  }
+  filter(val, tSec) {
+    if (this.tPrev === null) {
+      this.tPrev = tSec;
+      this.x = val;
+      return val;
+    }
+    const dt = Math.max(tSec - this.tPrev, 1e-4);
+    const rawDx = (val - this.x) / dt;
+    this.dx += this.alpha(this.dCutoff, dt) * (rawDx - this.dx);
+    const cutoff = this.minCutoff + this.beta * Math.abs(this.dx);
+    this.x += this.alpha(cutoff, dt) * (val - this.x);
+    this.tPrev = tSec;
+    return this.x;
+  }
+}
+
+// =========================================================================
+// Three.js Scene, Lighting, Shadows & Procedural Monster Truck Loader
+// =========================================================================
+const renderer = new THREE.WebGLRenderer({
+  canvas: glCanvas,
+  alpha: true,
+  antialias: true,
+  powerPreference: "high-performance",
+});
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.08;
+
+const scene = new THREE.Scene();
+
+// Virtual camera perched naturally above a countertop looking down onto Y = 0
+const camera = new THREE.PerspectiveCamera(42, window.innerWidth / Math.max(window.innerHeight, 1), 0.5, 200);
+camera.position.set(0, 12.5, 18.0);
+camera.lookAt(0, 0, -1.2);
+
+// Studio lighting matching indoor kitchen countertop daylight
+const hemi = new THREE.HemisphereLight(0xf6f8fb, 0x5c5b58, 1.05);
+scene.add(hemi);
+
+const keyLight = new THREE.DirectionalLight(0xfff4e4, 2.2);
+keyLight.position.set(-12, 24, 14);
+keyLight.castShadow = true;
+keyLight.shadow.mapSize.set(1024, 1024);
+keyLight.shadow.camera.near = 2;
+keyLight.shadow.camera.far = 70;
+const sd = 20;
+keyLight.shadow.camera.left = -sd;
+keyLight.shadow.camera.right = sd;
+keyLight.shadow.camera.top = sd;
+keyLight.shadow.camera.bottom = -sd;
+keyLight.shadow.bias = -0.0005;
+scene.add(keyLight);
+
+const fillLight = new THREE.DirectionalLight(0xbad4f5, 0.75);
+fillLight.position.set(14, 10, -10);
+scene.add(fillLight);
+
+// Invisible shadow-receiving countertop plane (Y = 0)
+const shadowPlane = new THREE.Mesh(
+  new THREE.PlaneGeometry(160, 160),
+  new THREE.ShadowMaterial({ opacity: 0.34 })
+);
+shadowPlane.rotation.x = -Math.PI / 2;
+shadowPlane.position.y = 0.0;
+shadowPlane.receiveShadow = true;
+shadowPlane.visible = false;
+scene.add(shadowPlane);
+
+// Soft ambient-occlusion contact shadow blob under truck chassis
+function makeContactShadowTexture() {
+  const c = document.createElement("canvas");
+  c.width = 128;
+  c.height = 128;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(64, 64, 6, 64, 64, 62);
+  grad.addColorStop(0, "rgba(0, 0, 0, 0.56)");
+  grad.addColorStop(0.55, "rgba(0, 0, 0, 0.24)");
+  grad.addColorStop(1, "rgba(0, 0, 0, 0.0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 128, 128);
+  return new THREE.CanvasTexture(c);
+}
+
+const contactBlob = new THREE.Mesh(
+  new THREE.PlaneGeometry(4.6, 6.2),
+  new THREE.MeshBasicMaterial({ map: makeContactShadowTexture(), transparent: true, depthWrite: false })
+);
+contactBlob.rotation.x = -Math.PI / 2;
+contactBlob.position.y = 0.015;
+contactBlob.visible = false;
+scene.add(contactBlob);
+
+// Dust particle pool behind rear wheels
+const DUST_COUNT = 36;
+const dustGeo = new THREE.SphereGeometry(0.18, 6, 6);
+const dustPool = [];
+for (let i = 0; i < DUST_COUNT; i++) {
+  const mat = new THREE.MeshBasicMaterial({ color: 0xcfc4b2, transparent: true, opacity: 0 });
+  const mesh = new THREE.Mesh(dustGeo, mat);
+  mesh.visible = false;
+  scene.add(mesh);
+  dustPool.push({ mesh, life: 0, age: 0, vx: 0, vy: 0, vz: 0, s0: 1 });
+}
+let dustCursor = 0;
+function emitDust(x, z, vx, vz, scale) {
+  const d = dustPool[dustCursor];
+  dustCursor = (dustCursor + 1) % DUST_COUNT;
+  d.life = 0.55 + Math.random() * 0.45;
+  d.age = 0;
+  d.s0 = scale * (0.6 + Math.random() * 0.55);
+  d.vx = vx + (Math.random() - 0.5) * 1.1;
+  d.vy = 0.6 + Math.random() * 0.9;
+  d.vz = vz + (Math.random() - 0.5) * 1.1;
+  d.mesh.position.set(x, 0.25 * scale, z);
+  d.mesh.scale.setScalar(d.s0);
+  d.mesh.visible = true;
+}
+function updateDust(dt) {
+  for (const d of dustPool) {
+    if (d.life <= 0) continue;
+    d.age += dt;
+    if (d.age >= d.life) {
+      d.life = 0;
+      d.mesh.visible = false;
+      continue;
+    }
+    const f = d.age / d.life;
+    d.mesh.position.x += d.vx * dt;
+    d.mesh.position.y += d.vy * dt;
+    d.mesh.position.z += d.vz * dt;
+    d.mesh.scale.setScalar(d.s0 * (1 + 2.0 * f));
+    d.mesh.material.opacity = 0.36 * (1 - f);
+  }
+}
+
+// Truck model parts
+let truckRoot = null;
+const truckParts = { bodyGroup: null, bodyMesh: null, wheels: [], springs: [], glows: [] };
+const texLoader = new THREE.TextureLoader();
+const paintTextures = {
+  yellow: texLoader.load("./assets/body_paint_yellow.png"),
+  red: texLoader.load("./assets/body_paint.png"),
+};
+paintTextures.yellow.colorSpace = THREE.SRGBColorSpace;
+paintTextures.yellow.flipY = false;
+paintTextures.red.colorSpace = THREE.SRGBColorSpace;
+paintTextures.red.flipY = false;
+
+function makeGlowSprite() {
+  const c = document.createElement("canvas");
+  c.width = 64;
+  c.height = 64;
+  const g = c.getContext("2d");
+  const grad = g.createRadialGradient(32, 32, 1, 32, 32, 32);
+  grad.addColorStop(0, "rgba(255, 248, 224, 0.95)");
+  grad.addColorStop(0.35, "rgba(255, 225, 160, 0.45)");
+  grad.addColorStop(1, "rgba(255, 210, 120, 0)");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, 64, 64);
+  const mat = new THREE.SpriteMaterial({
+    map: new THREE.CanvasTexture(c),
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+    transparent: true,
+  });
+  return new THREE.Sprite(mat);
+}
+
+function applyTruckPaint(variant) {
+  state.paint = variant === "red" ? "red" : "yellow";
+  document.getElementById("btnPaint").textContent = "Paint: " + (state.paint === "red" ? "Red" : "Yellow");
+  if (!truckParts.bodyMesh) return;
+  const mat = truckParts.bodyMesh.material;
+  if (mat && paintTextures[state.paint]) {
+    mat.map = paintTextures[state.paint];
+    mat.color.setHex(0xffffff);
+    mat.roughness = 0.24;
+    mat.metalness = 0.22;
+    mat.needsUpdate = true;
+  }
+}
+
+new GLTFLoader().load(
+  "./assets/monster_truck.glb",
+  (gltf) => {
+    truckRoot = new THREE.Group();
+    const model = gltf.scene;
+    model.traverse((obj) => {
+      if (obj.isMesh) {
+        obj.castShadow = true;
+        obj.receiveShadow = true;
+      }
+      if (obj.name === "body_group") truckParts.bodyGroup = obj;
+      if (obj.name === "body_red" && obj.isMesh) truckParts.bodyMesh = obj;
+    });
+    const order = ["FL", "FR", "RL", "RR"];
+    for (const id of order) {
+      const w = model.getObjectByName("wheel_" + id);
+      const sp = model.getObjectByName("spring_" + id);
+      if (w) truckParts.wheels.push({ id, node: w });
+      if (sp) truckParts.springs.push(sp);
+    }
+    if (truckParts.bodyGroup) {
+      // Headlight & roof-bar glow sprites (glTF nose faces -Z, up is +Y)
+      const glowSpecs = [
+        [-0.68, 2.12, -2.42, 1.05],
+        [0.68, 2.12, -2.42, 1.05],
+        [-0.57, 3.60, -1.04, 0.58],
+        [-0.19, 3.60, -1.04, 0.58],
+        [0.19, 3.60, -1.04, 0.58],
+        [0.57, 3.60, -1.04, 0.58],
+      ];
+      for (const [gx, gy, gz, gs] of glowSpecs) {
+        const sp = makeGlowSprite();
+        sp.position.set(gx, gy, gz);
+        sp.scale.set(gs, gs, 1);
+        truckParts.bodyGroup.add(sp);
+        truckParts.glows.push(sp);
+      }
+    }
+    truckRoot.add(model);
+    truckRoot.visible = false;
+    scene.add(truckRoot);
+    applyTruckPaint(state.paint);
+  },
+  undefined,
+  (err) => {
+    console.error("Failed to load monster_truck.glb", err);
+    coachText.textContent = "Could not load 3D model. Check connection and refresh.";
+  }
+);
+
+// =========================================================================
+// Coordinate Projection Helpers (Screen <-> Y=0 Tabletop Plane)
+// =========================================================================
+const raycaster = new THREE.Raycaster();
+const groundPlane = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0);
+const tmpVec2 = new THREE.Vector2();
+const tmpVec3 = new THREE.Vector3();
+
+function screenToTable(px, py) {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  tmpVec2.set((px / Math.max(w, 1)) * 2 - 1, -(py / Math.max(h, 1)) * 2 + 1);
+  raycaster.setFromCamera(tmpVec2, camera);
+  const hit = new THREE.Vector3();
+  const ok = raycaster.ray.intersectPlane(groundPlane, hit);
+  if (!ok) return { x: 0, z: 0 };
+  hit.x = Math.max(-20, Math.min(20, hit.x));
+  hit.z = Math.max(-22, Math.min(10, hit.z));
+  return { x: hit.x, z: hit.z };
+}
+
+function tableToScreen(wx, wz, wy = 0) {
+  tmpVec3.set(wx, wy, wz).project(camera);
+  return {
+    x: (tmpVec3.x * 0.5 + 0.5) * window.innerWidth,
+    y: (-tmpVec3.y * 0.5 + 0.5) * window.innerHeight,
+    z: tmpVec3.z,
+  };
+}
+
+// =========================================================================
+// Truck Physics + 4-Corner Spring-Damper Suspension
+// =========================================================================
+class SpringCorner {
+  constructor() {
+    this.pos = 0;
+    this.vel = 0;
+    this.k = 62;
+    this.c = 7.2;
+  }
+  step(dt, push) {
+    const acc = -this.k * this.pos - this.c * this.vel + push;
+    this.vel += acc * dt;
+    this.pos += this.vel * dt;
+  }
+}
+
+const truck = {
+  x: 0,
+  z: -2,
+  heading: -Math.PI / 2,    // radians: 0 = -Z (away from camera), +PI/2 = -X (left), -PI/2 = +X (right)
+  scale: 1.45,
+  speed: 0,
+  targetSpeed: 0,
+  maxSpeed: 7.5,
+  accel: 8.5,
+  brake: 14.0,
+  steerTarget: 0,
+  steerSmooth: 0,
+  distance: 0,
+  wheelAngles: [0, 0, 0, 0],
+  springs: [new SpringCorner(), new SpringCorner(), new SpringCorner(), new SpringCorner()],
+
+  reset(x, z, heading, scale) {
+    this.x = x;
+    this.z = z;
+    this.heading = heading;
+    this.scale = scale;
+    this.speed = 0;
+    this.targetSpeed = 0;
+    this.steerTarget = 0;
+    this.steerSmooth = 0;
+    this.distance = 0;
+    this.wheelAngles = [0, 0, 0, 0];
+    this.springs.forEach((s) => { s.pos = 0; s.vel = 0; });
+  },
+
+  forwardVec() {
+    return { x: -Math.sin(this.heading), z: -Math.cos(this.heading) };
+  },
+  rightVec() {
+    return { x: Math.cos(this.heading), z: -Math.sin(this.heading) };
+  },
+  drive(boost = false) {
+    const mult = (GEAR_MULT[state.speedLevel] || 1) * (boost ? 1.4 : 1.0);
+    this.targetSpeed = this.maxSpeed * mult;
+  },
+  reverse() {
+    const mult = Math.max(0.75, Math.min(1.3, (GEAR_MULT[state.speedLevel] || 1) * 0.85));
+    this.targetSpeed = -this.maxSpeed * 0.65 * mult;
+  },
+  stop() {
+    this.targetSpeed = 0;
+  },
+  step(dt) {
+    // Acceleration / braking
+    const braking = this.targetSpeed === 0 || this.speed * this.targetSpeed < 0;
+    const rate = braking ? this.brake : this.accel;
+    if (this.speed < this.targetSpeed) {
+      this.speed = Math.min(this.targetSpeed, this.speed + rate * dt);
+    } else if (this.speed > this.targetSpeed) {
+      this.speed = Math.max(this.targetSpeed, this.speed - rate * dt);
+    }
+
+    // Smooth steering ramp (feels buttery at 120 Hz!)
+    const sRate = Math.abs(this.steerTarget) > Math.abs(this.steerSmooth) ? 8.0 : 10.0;
+    const diff = this.steerTarget - this.steerSmooth;
+    const stepS = sRate * dt;
+    this.steerSmooth = Math.abs(diff) <= stepS ? this.steerTarget : this.steerSmooth + Math.sign(diff) * stepS;
+
+    // Bicycle model steering
+    const wheelbase = WHEELBASE_UNITS * this.scale;
+    const steerAng = (26 * Math.PI / 180) * this.steerSmooth;
+    if (Math.abs(this.speed) > 1e-4) {
+      this.heading += (this.speed / wheelbase) * Math.tan(steerAng) * dt;
+    }
+
+    const f = this.forwardVec();
+    let nx = this.x + f.x * this.speed * dt;
+    let nz = this.z + f.z * this.speed * dt;
+
+    // Keep truck comfortably inside visible countertop bounds
+    const padX = 16.0;
+    const minZ = -19.0;
+    const maxZ = 6.5;
+    if (nx < -padX || nx > padX || nz < minZ || nz > maxZ) {
+      nx = Math.max(-padX, Math.min(padX, nx));
+      nz = Math.max(minZ, Math.min(maxZ, nz));
+      this.speed = 0;
+      this.targetSpeed = 0;
+      state.cruiseOn = false;
+    }
+
+    this.distance += Math.hypot(nx - this.x, nz - this.z);
+    this.x = nx;
+    this.z = nz;
+
+    // 4 wheels spin matched exactly to ground distance traveled
+    const radiusWorld = WHEEL_RADIUS_UNITS * this.scale;
+    const dAng = (this.speed * dt) / Math.max(radiusWorld, 0.1);
+    for (let i = 0; i < 4; i++) this.wheelAngles[i] += dAng;
+
+    // 4-corner suspension response
+    const speedRatio = Math.abs(this.speed) / Math.max(this.maxSpeed, 1);
+    for (let i = 0; i < 4; i++) {
+      const ph = this.distance * 0.9 + i * 1.7;
+      const bump = 0.9 * Math.sin(ph * 2.3) + 0.5 * Math.sin(ph * 5.1 + i);
+      this.springs[i].step(dt, 5.5 * bump * speedRatio);
+    }
+    const squat = Math.max(-1, Math.min(1, (this.targetSpeed - this.speed) / 8)) * 0.025;
+    this.springs[0].pos += squat * dt * 4;
+    this.springs[1].pos += squat * dt * 4;
+    this.springs[2].pos -= squat * dt * 4;
+    this.springs[3].pos -= squat * dt * 4;
+
+    // Dust particles behind rear tires when moving
+    if (Math.abs(this.speed) > 1.8 && Math.random() < Math.min(0.6, speedRatio * dt * 28)) {
+      const r = this.rightVec();
+      const s = this.scale;
+      for (const sx of [-1, 1]) {
+        emitDust(
+          this.x - f.x * 1.6 * s + r.x * sx * 1.55 * s,
+          this.z - f.z * 1.6 * s + r.z * sx * 1.55 * s,
+          -f.x * this.speed * 0.18,
+          -f.z * this.speed * 0.18,
+          s
+        );
+      }
+    }
+  },
+};
+
+function syncTruckMesh(alpha = 1, extraScale = 1) {
+  if (!truckRoot) return;
+  const s = truck.scale * extraScale;
+  truckRoot.position.set(truck.x, 0, truck.z);
+  truckRoot.rotation.set(0, truck.heading, 0);
+  truckRoot.scale.setScalar(s);
+
+  if (truckParts.bodyGroup) {
+    const sp = truck.springs;
+    const bob = (sp[0].pos + sp[1].pos + sp[2].pos + sp[3].pos) / 4;
+    const front = (sp[0].pos + sp[1].pos) / 2;
+    const rear = (sp[2].pos + sp[3].pos) / 2;
+    const left = (sp[0].pos + sp[2].pos) / 2;
+    const right = (sp[1].pos + sp[3].pos) / 2;
+    truckParts.bodyGroup.position.y = bob;
+    truckParts.bodyGroup.rotation.x = Math.atan2(front - rear, WHEELBASE_UNITS);
+    truckParts.bodyGroup.rotation.z = Math.atan2(left - right, WHEELBASE_UNITS);
+  }
+  for (let i = 0; i < truckParts.wheels.length; i++) {
+    const w = truckParts.wheels[i];
+    // Left wheels are mirrored 180 deg around Y, so spin around local X reverses
+    const sign = w.id[1] === "L" ? 1 : -1;
+    w.node.rotation.x = sign * truck.wheelAngles[i];
+  }
+  for (let i = 0; i < truckParts.springs.length; i++) {
+    truckParts.springs[i].scale.y = Math.max(0.55, Math.min(1.5, 1 + truck.springs[i].pos * 1.2));
+  }
+
+  contactBlob.position.set(truck.x, 0.015, truck.z);
+  contactBlob.rotation.set(-Math.PI / 2, 0, truck.heading);
+  contactBlob.scale.set(s, s, 1);
+}
+
+// =========================================================================
+// Progressive Auto-Sketch Engine (Circle -> Wheel, 2 Wheels + Body -> 3D Truck)
+// =========================================================================
+const sketch = {
+  wheels: [],         // { cx, cy, r, createdAt }
+  bodyStrokes: [],    // arrays of { x, y }
+  current: [],
+  history: [],        // "wheel" | "stroke"
+  drawing: false,
+  cursor: null,
+  cursorActive: false,
+  snappedFacing: 1,
+  sparks: [],         // { x, y, vx, vy, age, life }
+  stillAnchor: null,
+  stillSince: 0,
+  cooldownUntil: 0,
+
+  clear() {
+    this.wheels = [];
+    this.bodyStrokes = [];
+    this.current = [];
+    this.history = [];
+    this.drawing = false;
+    this.stillAnchor = null;
+  },
+  undo() {
+    if (this.history.length === 0) return;
+    const last = this.history.pop();
+    if (last === "wheel") this.wheels.pop();
+    else this.bodyStrokes.pop();
+  },
+  emitSparks(points, count = 32) {
+    for (let i = 0; i < count; i++) {
+      const p = points[Math.floor(Math.random() * points.length)];
+      const ang = Math.random() * Math.PI * 2;
+      const spd = 45 + Math.random() * 190;
+      this.sparks.push({
+        x: p.x,
+        y: p.y,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 45,
+        age: 0,
+        life: 0.42 + Math.random() * 0.48,
+      });
+    }
+  },
+  emitRingSparks(cx, cy, r, count = 28) {
+    const ring = [];
+    for (let i = 0; i < count; i++) {
+      const a = (i / count) * Math.PI * 2;
+      ring.push({ x: cx + r * Math.cos(a), y: cy + r * Math.sin(a) });
+    }
+    this.emitSparks(ring, count);
+  },
+};
+
+function detectCircleStroke(pts, tight = false) {
+  if (pts.length < 8) return null;
+  let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+  let pathLen = 0;
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    if (p.x < minX) minX = p.x;
+    if (p.x > maxX) maxX = p.x;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+    if (i > 0) pathLen += Math.hypot(p.x - pts[i - 1].x, p.y - pts[i - 1].y);
+  }
+  const w = maxX - minX;
+  const h = maxY - minY;
+  const minDim = Math.min(window.innerWidth, window.innerHeight);
+  const minR = Math.max(18, minDim * 0.032);
+  const maxR = minDim * 0.34;
+  if (w < minR * 1.6 || h < minR * 1.6) return null;
+  const aspect = w / Math.max(h, 1);
+  if (aspect < 0.48 || aspect > 2.05) return null;
+  const rBox = (w + h) / 4;
+  if (rBox < minR || rBox > maxR) return null;
+  if (pathLen < 4.0 * rBox || pathLen > 12.5 * rBox) return null;
+
+  const gap = Math.hypot(pts[pts.length - 1].x - pts[0].x, pts[pts.length - 1].y - pts[0].y);
+  if (gap > (tight ? 0.52 : 1.42) * rBox) return null;
+
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  let sweep = 0;
+  let prevAng = Math.atan2(pts[0].y - cy, pts[0].x - cx);
+  let sumR = 0;
+  const rs = [];
+  for (let i = 0; i < pts.length; i++) {
+    const ang = Math.atan2(pts[i].y - cy, pts[i].x - cx);
+    let dAng = ang - prevAng;
+    while (dAng > Math.PI) dAng -= Math.PI * 2;
+    while (dAng < -Math.PI) dAng += Math.PI * 2;
+    sweep += dAng;
+    prevAng = ang;
+    const ri = Math.hypot(pts[i].x - cx, pts[i].y - cy);
+    rs.push(ri);
+    sumR += ri;
+  }
+  const sweepDeg = Math.abs((sweep * 180) / Math.PI);
+  if (sweepDeg < (tight ? 315 : 230) || sweepDeg > 540) return null;
+
+  const meanR = sumR / rs.length;
+  let variance = 0;
+  for (const ri of rs) variance += (ri - meanR) ** 2;
+  const cv = Math.sqrt(variance / rs.length) / Math.max(meanR, 1);
+  if (cv > 0.35) return null;
+  return { cx, cy, r: meanR, createdAt: performance.now() / 1000 };
+}
+
+function wheelNonOverlapping(cand) {
+  for (const o of sketch.wheels) {
+    if (Math.hypot(cand.cx - o.cx, cand.cy - o.cy) < 1.15 * Math.max(cand.r, o.r)) return false;
+    if (Math.min(cand.r, o.r) / Math.max(cand.r, o.r) < 0.42) return false;
+  }
+  return true;
+}
+
+function validateBodyOverWheels() {
+  if (sketch.wheels.length < 2 || sketch.bodyStrokes.length === 0) return null;
+  const [w1, w2] = [...sketch.wheels].sort((a, b) => a.cx - b.cx);
+  const sep = Math.hypot(w2.cx - w1.cx, w2.cy - w1.cy);
+  const avgR = (w1.r + w2.r) / 2;
+  if (sep < 1.25 * avgR) return null;
+
+  let bx0 = Infinity, bx1 = -Infinity, by0 = Infinity, by1 = -Infinity;
+  const allPts = [];
+  for (const s of sketch.bodyStrokes) {
+    for (const p of s) {
+      allPts.push(p);
+      if (p.x < bx0) bx0 = p.x;
+      if (p.x > bx1) bx1 = p.x;
+      if (p.y < by0) by0 = p.y;
+      if (p.y > by1) by1 = p.y;
+    }
+  }
+  if (allPts.length < 6) return null;
+  const bw = bx1 - bx0;
+  const bh = by1 - by0;
+  const wheelMidY = Math.min(w1.cy, w2.cy);
+  if (bw < 0.58 * sep || bx0 > w1.cx + 0.55 * w1.r || bx1 < w2.cx - 0.55 * w2.r) return null;
+  if (wheelMidY - by0 < 0.62 * avgR) return null;
+
+  const midX = (w1.cx + w2.cx) / 2;
+  const topCut = by0 + 0.35 * Math.max(bh, 1);
+  let sumX = 0, cnt = 0;
+  for (const p of allPts) {
+    if (p.y <= topCut) { sumX += p.x; cnt++; }
+  }
+  const facing = cnt > 0 && sumX / cnt - midX > 0.12 * sep ? -1 : 1;
+  return { w1, w2, facing };
+}
+
+function finishStroke() {
+  const pts = sketch.current;
+  sketch.current = [];
+  sketch.drawing = false;
+  sketch.stillAnchor = null;
+  if (pts.length < 4) return;
+
+  const nowSec = performance.now() / 1000;
+  if (sketch.wheels.length < 2) {
+    const cand = detectCircleStroke(pts, false);
+    if (cand && wheelNonOverlapping(cand)) {
+      sketch.wheels.push(cand);
+      sketch.history.push("wheel");
+      sketch.cooldownUntil = nowSec + 0.35;
+      sketch.emitRingSparks(cand.cx, cand.cy, cand.r, 28);
+      updateHUD();
+      return;
+    }
+  }
+
+  sketch.bodyStrokes.push(pts);
+  sketch.history.push("stroke");
+  const assembled = validateBodyOverWheels();
+  if (assembled) {
+    triggerTruckTransform(assembled.w1, assembled.w2, assembled.facing);
+  }
+  updateHUD();
+}
+
+function triggerTruckTransform(w1, w2, facing) {
+  sketch.snappedFacing = facing;
+  // Map ground contact points under the 2 drawn wheels onto the real Y = 0 tabletop plane!
+  const pA = screenToTable(w1.cx, w1.cy + w1.r * 0.9);
+  const pB = screenToTable(w2.cx, w2.cy + w2.r * 0.9);
+  const midX = (pA.x + pB.x) / 2;
+  const midZ = (pA.z + pB.z) / 2;
+  const dx = pB.x - pA.x;
+  const dz = pB.z - pA.z;
+  const dist = Math.hypot(dx, dz);
+  const dirX = dist > 0.2 ? (facing * dx) / dist : facing;
+  const dirZ = dist > 0.2 ? (facing * dz) / dist : 0;
+  const heading = Math.atan2(-dirX, -dirZ);
+  const scale = Math.max(0.85, Math.min(2.25, dist > 0.5 ? dist / WHEELBASE_UNITS : 1.4));
+
+  // Spark burst from drawn wheels + body
+  const burstPts = [];
+  for (const s of sketch.bodyStrokes) burstPts.push(...s);
+  for (const w of sketch.wheels) {
+    for (let i = 0; i < 16; i++) {
+      const a = (i / 16) * Math.PI * 2;
+      burstPts.push({ x: w.cx + w.r * Math.cos(a), y: w.cy + w.r * Math.sin(a) });
+    }
+  }
+  if (burstPts.length > 0) sketch.emitSparks(burstPts, 96);
+
+  truck.reset(midX, midZ, heading, scale);
+  obstacle.reset();
+  if (state.camActive) obstacle.calibrate();
+  state.mode = "transform";
+  state.transformT = 0;
+  state.spawnPause = 0.2;
+  state.autoDriveOrigin = { x: midX, z: midZ };
+  document.body.classList.add("truck-mode");
+  if (truckRoot) truckRoot.visible = true;
+  shadowPlane.visible = true;
+  contactBlob.visible = true;
+  updateHUD();
+}
+
+function spawnInstantTruck() {
+  truck.reset(-2.5, -2.5, -Math.PI / 2, 1.45);
+  sketch.clear();
+  obstacle.reset();
+  if (state.camActive) obstacle.calibrate();
+  state.mode = "truck";
+  state.spawnPause = 0.15;
+  state.autoDriveOrigin = { x: truck.x, z: truck.z };
+  document.body.classList.add("truck-mode");
+  if (truckRoot) truckRoot.visible = true;
+  shadowPlane.visible = true;
+  contactBlob.visible = true;
+  truck.drive();
+  updateHUD();
+}
+
+function resetToDrawMode() {
+  state.mode = "draw";
+  state.cruiseOn = false;
+  state.evadeTimer = 0;
+  state.wasBlocked = false;
+  state.autoDriveOrigin = null;
+  Object.keys(state.driveKeys).forEach((k) => { state.driveKeys[k] = false; });
+  document.querySelectorAll(".held").forEach((el) => el.classList.remove("held"));
+  sketch.clear();
+  obstacle.reset();
+  if (truckRoot) truckRoot.visible = false;
+  shadowPlane.visible = false;
+  contactBlob.visible = false;
+  document.body.classList.remove("truck-mode");
+  rctx.clearRect(0, 0, roadCanvas.width, roadCanvas.height);
+  updateHUD();
+}
+
+// =========================================================================
+// Sketch & Spark Canvas Rendering
+// =========================================================================
+function drawMarkerPoly(pts, closed = false, width = 5) {
+  if (pts.length < 2) return;
+  dctx.lineCap = "round";
+  dctx.lineJoin = "round";
+  dctx.beginPath();
+  dctx.moveTo(pts[0].x, pts[0].y);
+  for (let i = 1; i < pts.length; i++) dctx.lineTo(pts[i].x, pts[i].y);
+  if (closed) dctx.closePath();
+  dctx.strokeStyle = "rgba(245, 248, 252, 0.78)";
+  dctx.lineWidth = width + 4;
+  dctx.stroke();
+  dctx.strokeStyle = "#181a1e";
+  dctx.lineWidth = width;
+  dctx.stroke();
+}
+
+function drawSnappedWheel(w, nowSec, fade = 1) {
+  const age = Math.max(0, nowSec - w.createdAt);
+  const bounce = age < 0.35 ? 1 + 0.24 * Math.exp(-13 * age) * Math.cos(24 * age) : 1;
+  const r = Math.max(12, w.r * bounce);
+  const lw = Math.max(2.5, Math.min(6, r * 0.095));
+  const lwThin = Math.max(2, lw - 1);
+
+  dctx.save();
+  dctx.globalAlpha = fade;
+  // Outer halo + dark tire ring
+  dctx.beginPath();
+  dctx.arc(w.cx, w.cy, r, 0, Math.PI * 2);
+  dctx.strokeStyle = "rgba(245, 248, 252, 0.78)";
+  dctx.lineWidth = lw + 4;
+  dctx.stroke();
+  dctx.strokeStyle = "#181a1e";
+  dctx.lineWidth = lw;
+  dctx.stroke();
+
+  // Inner rim & hub
+  const rRim = r * 0.62;
+  const rHub = r * 0.17;
+  dctx.beginPath();
+  dctx.arc(w.cx, w.cy, rRim, 0, Math.PI * 2);
+  dctx.lineWidth = lwThin;
+  dctx.stroke();
+
+  dctx.beginPath();
+  dctx.arc(w.cx, w.cy, rHub, 0, Math.PI * 2);
+  dctx.stroke();
+
+  // 10 tire tread ticks
+  for (let k = 0; k < 10; k++) {
+    const a = (k / 10) * Math.PI * 2 + 0.15;
+    dctx.beginPath();
+    dctx.moveTo(w.cx + r * 0.96 * Math.cos(a), w.cy + r * 0.96 * Math.sin(a));
+    dctx.lineTo(w.cx + r * 0.80 * Math.cos(a), w.cy + r * 0.80 * Math.sin(a));
+    dctx.stroke();
+  }
+
+  // 5 wheel spokes
+  const rot0 = -Math.PI / 2 + (age < 0.35 ? 0.35 * Math.exp(-10 * age) : 0);
+  for (let k = 0; k < 5; k++) {
+    const a = rot0 + (k / 5) * Math.PI * 2;
+    dctx.beginPath();
+    dctx.moveTo(w.cx + rHub * Math.cos(a), w.cy + rHub * Math.sin(a));
+    dctx.lineTo(w.cx + rRim * Math.cos(a), w.cy + rRim * Math.sin(a));
+    dctx.stroke();
+  }
+  dctx.restore();
+}
+
+function drawSnappedTruckOutline(wheels, facing, fade) {
+  if (wheels.length < 2) return;
+  const [w1, w2] = [...wheels].sort((a, b) => a.cx - b.cx);
+  const sep = Math.max(40, Math.hypot(w2.cx - w1.cx, w2.cy - w1.cy));
+  const avgR = (w1.r + w2.r) / 2;
+  const midX = (w1.cx + w2.cx) / 2;
+  const baseY = (w1.cy + w2.cy) / 2 - 0.82 * avgR;
+  const pt = (nx, ny) => ({ x: midX + nx * facing * sep, y: baseY - ny * sep });
+
+  dctx.save();
+  dctx.globalAlpha = fade;
+  const body = [
+    pt(-0.68, -0.05), pt(-0.68, 0.24), pt(-0.36, 0.26), pt(-0.32, 0.68),
+    pt(0.12, 0.68), pt(0.28, 0.30), pt(0.66, 0.26), pt(0.68, 0.06), pt(0.66, -0.04),
+  ];
+  drawMarkerPoly(body, true, Math.max(3, Math.min(6, avgR * 0.095)));
+  const win = [pt(-0.25, 0.32), pt(-0.23, 0.60), pt(0.08, 0.60), pt(0.20, 0.33)];
+  drawMarkerPoly(win, true, 3);
+  drawMarkerPoly([pt(-0.08, 0.325), pt(-0.08, 0.60)], false, 3);
+  drawMarkerPoly([pt(-0.10, 0.07), pt(0.04, 0.20), pt(-0.01, 0.20), pt(0.08, 0.27)], false, 3);
+  dctx.restore();
+}
+
+function drawGoldenTip(x, y, bright) {
+  const r = bright ? 20 : 13;
+  const grad = dctx.createRadialGradient(x, y, 2, x, y, r);
+  grad.addColorStop(0, "rgba(255, 250, 224, 1)");
+  grad.addColorStop(0.45, bright ? "rgba(255, 195, 58, 0.88)" : "rgba(255, 195, 58, 0.55)");
+  grad.addColorStop(1, "rgba(255, 180, 40, 0)");
+  dctx.fillStyle = grad;
+  dctx.beginPath();
+  dctx.arc(x, y, r, 0, Math.PI * 2);
+  dctx.fill();
+  dctx.fillStyle = "#fff8e8";
+  dctx.beginPath();
+  dctx.arc(x, y, bright ? 4 : 3, 0, Math.PI * 2);
+  dctx.fill();
+}
+
+function renderSketchOverlay(dt, nowSec) {
+  dctx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+
+  let fade = 1;
+  if (state.mode === "transform") {
+    const t = Math.min(1, Math.max(0, (state.transformT - 0.12) / 0.85));
+    fade = 1 - t * t * (3 - 2 * t);
+    if (fade > 0.02) {
+      drawSnappedTruckOutline(sketch.wheels, sketch.snappedFacing, fade);
+      for (const w of sketch.wheels) drawSnappedWheel(w, nowSec, fade);
+    }
+  } else if (state.mode === "draw") {
+    for (const s of sketch.bodyStrokes) drawMarkerPoly(s, false, 5);
+    if (sketch.current.length >= 2) drawMarkerPoly(sketch.current, false, 5);
+    for (const w of sketch.wheels) drawSnappedWheel(w, nowSec, 1);
+    if (sketch.cursor && (sketch.drawing || state.handOn)) {
+      drawGoldenTip(sketch.cursor.x, sketch.cursor.y, sketch.cursorActive);
+    }
+  }
+
+  // Update & render transformation sparks
+  for (let i = sketch.sparks.length - 1; i >= 0; i--) {
+    const sp = sketch.sparks[i];
+    sp.age += dt;
+    if (sp.age >= sp.life) {
+      sketch.sparks.splice(i, 1);
+      continue;
+    }
+    sp.x += sp.vx * dt;
+    sp.y += sp.vy * dt;
+    sp.vy += 170 * dt;
+    const f = 1 - sp.age / sp.life;
+    dctx.fillStyle = `rgba(255, ${Math.round(160 + 85 * f)}, ${Math.round(60 + 180 * f)}, ${f.toFixed(2)})`;
+    dctx.beginPath();
+    dctx.arc(sp.x, sp.y, 1.5 + 2.8 * f, 0, Math.PI * 2);
+    dctx.fill();
+  }
+}
+
+// =========================================================================
+// Real-Time Tabletop Obstacle Detector & Detour Advisor
+// =========================================================================
+const obstacle = {
+  refRGB: null,
+  refVar: 12,
+  blocked: false,
+  side: "right",
+  advice: "",
+  roiScreen: null,
+  hitStreak: 0,
+  clearStreak: 0,
+
+  reset() {
+    this.refRGB = null;
+    this.refVar = 12;
+    this.blocked = false;
+    this.advice = "";
+    this.roiScreen = null;
+    this.hitStreak = 0;
+    this.clearStreak = 0;
+  },
+
+  samplePatch(px0, py0, px1, py1) {
+    const ow = obsCanvas.width;
+    const oh = obsCanvas.height;
+    const sx = ow / Math.max(window.innerWidth, 1);
+    const sy = oh / Math.max(window.innerHeight, 1);
+    const x0 = Math.max(0, Math.floor(px0 * sx));
+    const y0 = Math.max(0, Math.floor(py0 * sy));
+    const x1 = Math.min(ow, Math.ceil(px1 * sx));
+    const y1 = Math.min(oh, Math.ceil(py1 * sy));
+    if (x1 - x0 < 5 || y1 - y0 < 5) return null;
+
+    const data = obsCtx.getImageData(x0, y0, x1 - x0, y1 - y0).data;
+    const n = data.length / 4;
+    let r = 0, g = 0, b = 0, lumSum = 0, lumSq = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      const dr = data[i], dg = data[i + 1], db = data[i + 2];
+      r += dr; g += dg; b += db;
+      const lum = 0.299 * dr + 0.587 * dg + 0.114 * db;
+      lumSum += lum;
+      lumSq += lum * lum;
+    }
+    const meanLum = lumSum / n;
+    const stdLum = Math.sqrt(Math.max(0, lumSq / n - meanLum * meanLum));
+    return { r: r / n, g: g / n, b: b / n, std: stdLum };
+  },
+
+  zoneScreenRect(distA, distB, latA, latB) {
+    const f = truck.forwardVec();
+    const r = truck.rightVec();
+    const s = truck.scale;
+    let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+    for (const d of [distA, distB]) {
+      for (const l of [latA, latB]) {
+        const pt = tableToScreen(truck.x + f.x * d * s + r.x * l * s, truck.z + f.z * d * s + r.z * l * s, 0.3 * s);
+        if (pt.x < minX) minX = pt.x;
+        if (pt.x > maxX) maxX = pt.x;
+        if (pt.y < minY) minY = pt.y;
+        if (pt.y > maxY) maxY = pt.y;
+      }
+    }
+    return { x0: minX, y0: minY, x1: maxX, y1: maxY };
+  },
+
+  drawVideoToAnalysis() {
+    if (!state.camActive || videoEl.videoWidth === 0) return false;
+    obsCtx.save();
+    if (state.camFacing === "user") {
+      obsCtx.translate(obsCanvas.width, 0);
+      obsCtx.scale(-1, 1);
+    }
+    obsCtx.drawImage(videoEl, 0, 0, obsCanvas.width, obsCanvas.height);
+    obsCtx.restore();
+    return true;
+  },
+
+  calibrate() {
+    if (!this.drawVideoToAnalysis()) return;
+    const samples = [];
+    for (let a = 0; a < 360; a += 45) {
+      const rad = (a * Math.PI) / 180;
+      const pt = tableToScreen(truck.x + Math.cos(rad) * 3.8 * truck.scale, truck.z + Math.sin(rad) * 3.8 * truck.scale, 0);
+      const p = this.samplePatch(pt.x - 24, pt.y - 24, pt.x + 24, pt.y + 24);
+      if (p && p.std < 45) samples.push(p);
+    }
+    if (samples.length >= 2) {
+      this.refRGB = {
+        r: samples.reduce((s, p) => s + p.r, 0) / samples.length,
+        g: samples.reduce((s, p) => s + p.g, 0) / samples.length,
+        b: samples.reduce((s, p) => s + p.b, 0) / samples.length,
+      };
+      this.refVar = samples.reduce((s, p) => s + p.std, 0) / samples.length;
+    }
+  },
+
+  scorePatch(p) {
+    if (!p || !this.refRGB) return 0;
+    const colorDist = Math.hypot(p.r - this.refRGB.r, p.g - this.refRGB.g, p.b - this.refRGB.b);
+    const varExcess = Math.max(0, p.std - this.refVar);
+    return 0.72 * (colorDist / 36) + 0.28 * (varExcess / 26);
+  },
+
+  update() {
+    if (!state.obsOn || !state.camActive || state.mode !== "truck") {
+      this.blocked = false;
+      this.roiScreen = null;
+      return;
+    }
+    if (!this.drawVideoToAnalysis()) return;
+    if (!this.refRGB) this.calibrate();
+
+    const roi = this.zoneScreenRect(2.55, 4.75, -1.15, 1.15);
+    this.roiScreen = roi;
+    const sc = this.scorePatch(this.samplePatch(roi.x0, roi.y0, roi.x1, roi.y1));
+
+    if (sc >= 1.0) {
+      this.hitStreak++;
+      this.clearStreak = 0;
+    } else if (sc < 0.74) {
+      this.clearStreak++;
+      this.hitStreak = 0;
+    }
+
+    if (!this.blocked && this.hitStreak >= 3) this.blocked = true;
+    else if (this.blocked && this.clearStreak >= 4) this.blocked = false;
+
+    if (this.blocked) {
+      const lRect = this.zoneScreenRect(2.0, 4.8, -3.2, -1.2);
+      const rRect = this.zoneScreenRect(2.0, 4.8, 1.2, 3.2);
+      const lScore = this.scorePatch(this.samplePatch(lRect.x0, lRect.y0, lRect.x1, lRect.y1));
+      const rScore = this.scorePatch(this.samplePatch(rRect.x0, rRect.y0, rRect.x1, rRect.y1));
+      this.side = lScore + 0.08 < rScore ? "left" : "right";
+      const sideBn = this.side === "left" ? "বাম পাশ (Left)" : "ডান পাশ (Right)";
+      this.advice = `সামনে বাধা! গাড়ি একটু REV দিয়ে ${sideBn} এর সবুজ রাস্তা দিয়ে চালান।`;
+      if (!state.wasBlocked) speakAdvice(this.side);
+      state.wasBlocked = true;
+    } else {
+      state.wasBlocked = false;
+      this.advice = "";
+    }
+  },
+};
+
+function speakAdvice(side) {
+  if (!state.voiceOn || !("speechSynthesis" in window)) return;
+  const now = Date.now();
+  if (now - state.lastSpokenAt < 5000) return;
+  state.lastSpokenAt = now;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(`Obstacle ahead! Reverse slightly and take the green road on the ${side}.`);
+    u.rate = 1.05;
+    window.speechSynthesis.speak(u);
+  } catch (_e) {}
+}
+
+// =========================================================================
+// Live 3D Projected AR Driving Road & Green Bypass Detour Lane
+// =========================================================================
+function sampleCurveWorld(x0, z0, headingRad, steerNorm, nSteps, stepU, startU, lateralShiftU = 0) {
+  const s = truck.scale;
+  const wheelbase = WHEELBASE_UNITS * s;
+  const steerAng = (24 * Math.PI / 180) * Math.max(-1, Math.min(1, steerNorm));
+  let h = headingRad;
+  let wx = x0 - Math.sin(h) * startU * s;
+  let wz = z0 - Math.cos(h) * startU * s;
+  const out = [];
+  for (let i = 0; i <= nSteps; i++) {
+    const t = i / Math.max(nSteps, 1);
+    const shift = lateralShiftU * s * (t * t * (3 - 2 * t));
+    const rx = Math.cos(h);
+    const rz = -Math.sin(h);
+    out.push({ x: wx + rx * shift, z: wz + rz * shift, h });
+    h += ((stepU * s) / wheelbase) * Math.tan(steerAng);
+    wx -= Math.sin(h) * stepU * s;
+    wz -= Math.cos(h) * stepU * s;
+  }
+  return out;
+}
+
+function drawRoadRibbon(pts, halfWidth, edgeColor, fillColor, phase) {
+  const left = [];
+  const right = [];
+  for (const p of pts) {
+    const rx = Math.cos(p.h);
+    const rz = -Math.sin(p.h);
+    left.push(tableToScreen(p.x - rx * halfWidth, p.z - rz * halfWidth, 0.02));
+    right.push(tableToScreen(p.x + rx * halfWidth, p.z + rz * halfWidth, 0.02));
+  }
+  if (left.length < 3) return;
+
+  rctx.beginPath();
+  rctx.moveTo(left[0].x, left[0].y);
+  for (let i = 1; i < left.length; i++) rctx.lineTo(left[i].x, left[i].y);
+  for (let i = right.length - 1; i >= 0; i--) rctx.lineTo(right[i].x, right[i].y);
+  rctx.closePath();
+  rctx.fillStyle = fillColor;
+  rctx.fill();
+
+  rctx.strokeStyle = edgeColor;
+  rctx.lineWidth = 2.5;
+  rctx.lineCap = "round";
+  rctx.lineJoin = "round";
+  rctx.beginPath();
+  left.forEach((p, i) => (i === 0 ? rctx.moveTo(p.x, p.y) : rctx.lineTo(p.x, p.y)));
+  rctx.stroke();
+
+  rctx.beginPath();
+  right.forEach((p, i) => (i === 0 ? rctx.moveTo(p.x, p.y) : rctx.lineTo(p.x, p.y)));
+  rctx.stroke();
+
+  // Animated directional chevrons along the lane
+  const hw = halfWidth * 0.44;
+  for (let i = 1; i < pts.length - 1; i += 2) {
+    const p = pts[i];
+    const fx = -Math.sin(p.h), fz = -Math.cos(p.h);
+    const rx = Math.cos(p.h), rz = -Math.sin(p.h);
+    const slide = ((phase % 1) - 0.5) * 0.5 * halfWidth;
+    const bx = p.x + fx * slide;
+    const bz = p.z + fz * slide;
+    const tip = tableToScreen(bx + fx * hw * 0.8, bz + fz * hw * 0.8, 0.03);
+    const wl = tableToScreen(bx - rx * hw - fx * hw * 0.3, bz - rz * hw - fz * hw * 0.3, 0.03);
+    const wr = tableToScreen(bx + rx * hw - fx * hw * 0.3, bz + rz * hw - fz * hw * 0.3, 0.03);
+    rctx.beginPath();
+    rctx.moveTo(wl.x, wl.y);
+    rctx.lineTo(tip.x, tip.y);
+    rctx.lineTo(wr.x, wr.y);
+    rctx.stroke();
+  }
+}
+
+function renderRoadOverlay(nowSec) {
+  rctx.clearRect(0, 0, roadCanvas.width, roadCanvas.height);
+  if (!state.roadOn || state.mode !== "truck") return;
+
+  const s = truck.scale;
+  const hw = 1.45 * s;
+  const phase = nowSec * (Math.abs(truck.speed) > 0.3 ? 1.9 : 0.75);
+
+  if (obstacle.blocked) {
+    // Stop bar directly ahead of bumper
+    const f = truck.forwardVec();
+    const r = truck.rightVec();
+    const sx = truck.x + f.x * 2.45 * s;
+    const sz = truck.z + f.z * 2.45 * s;
+    const a = tableToScreen(sx - r.x * hw * 1.15, sz - r.z * hw * 1.15, 0.03);
+    const b = tableToScreen(sx + r.x * hw * 1.15, sz + r.z * hw * 1.15, 0.03);
+    rctx.strokeStyle = "#ec6460";
+    rctx.lineWidth = 4;
+    rctx.beginPath();
+    rctx.moveTo(a.x, a.y);
+    rctx.lineTo(b.x, b.y);
+    rctx.stroke();
+
+    // Amber corner bracket around detected obstacle ROI
+    if (obstacle.roiScreen) {
+      const { x0, y0, x1, y1 } = obstacle.roiScreen;
+      const arm = Math.max(10, Math.min(22, (x1 - x0) / 4));
+      rctx.strokeStyle = "#e8b24c";
+      rctx.lineWidth = 2.5;
+      for (const [cx, cy, dx, dy] of [[x0, y0, 1, 1], [x1, y0, -1, 1], [x0, y1, 1, -1], [x1, y1, -1, -1]]) {
+        rctx.beginPath();
+        rctx.moveTo(cx + dx * arm, cy);
+        rctx.lineTo(cx, cy);
+        rctx.lineTo(cx, cy + dy * arm);
+        rctx.stroke();
+      }
+    }
+
+    // Green safe bypass detour road curving around the clearer side
+    const shift = obstacle.side === "right" ? 3.2 : -3.2;
+    const steerHint = obstacle.side === "right" ? -0.35 : 0.35;
+    const detour = sampleCurveWorld(truck.x, truck.z, truck.heading, steerHint, 10, 0.9, 1.3, shift);
+    drawRoadRibbon(detour, hw * 0.9, "#5cc88c", "rgba(92, 200, 140, 0.24)", nowSec * 1.6);
+
+    // Reverse guide behind rear bumper
+    const rev = sampleCurveWorld(truck.x, truck.z, truck.heading + Math.PI, 0, 4, 0.8, 2.2, 0);
+    drawRoadRibbon(rev, hw * 0.78, "#e8b24c", "rgba(232, 178, 76, 0.16)", nowSec * 1.2);
+    return;
+  }
+
+  const reversing = truck.speed < -0.25 || truck.targetSpeed < -0.1;
+  if (reversing) {
+    const rev = sampleCurveWorld(truck.x, truck.z, truck.heading + Math.PI, -truck.steerSmooth, 8, 0.85, 2.2);
+    drawRoadRibbon(rev, hw * 0.88, "#e8b24c", "rgba(232, 178, 76, 0.18)", phase);
+  } else {
+    const fwd = sampleCurveWorld(truck.x, truck.z, truck.heading, truck.steerSmooth, 10, 0.9, 2.2);
+    drawRoadRibbon(fwd, hw, "#00a8ff", "rgba(0, 168, 255, 0.18)", phase);
+  }
+}
+
+// =========================================================================
+// Fallback Tabletop Background (for PCs without a webcam)
+// =========================================================================
+function drawFallbackTable() {
+  const w = fallbackCanvas.width;
+  const h = fallbackCanvas.height;
+  const g = fallbackCanvas.getContext("2d");
+  const grad = g.createLinearGradient(0, 0, 0, h);
+  grad.addColorStop(0, "#1c2128");
+  grad.addColorStop(0.28, "#2a2f36");
+  grad.addColorStop(1, "#373c42");
+  g.fillStyle = grad;
+  g.fillRect(0, 0, w, h);
+
+  // Subtle countertop perspective grid lines
+  g.strokeStyle = "rgba(255, 255, 255, 0.05)";
+  g.lineWidth = 1;
+  for (let gx = -16; gx <= 16; gx += 4) {
+    const p0 = tableToScreen(gx, -18, 0);
+    const p1 = tableToScreen(gx, 6, 0);
+    g.beginPath();
+    g.moveTo(p0.x, p0.y);
+    g.lineTo(p1.x, p1.y);
+    g.stroke();
+  }
+  for (let gz = -18; gz <= 6; gz += 4) {
+    const p0 = tableToScreen(-16, gz, 0);
+    const p1 = tableToScreen(16, gz, 0);
+    g.beginPath();
+    g.moveTo(p0.x, p0.y);
+    g.lineTo(p1.x, p1.y);
+    g.stroke();
+  }
+}
+
+// =========================================================================
+// Optional On-Device MediaPipe JS Hand Tracking (Air Draw + Hand RC)
+// =========================================================================
+let handLandmarker = null;
+let handLoading = false;
+let lastHandVideoTime = -1;
+const fxFilter = new OneEuro(1.6, 0.025);
+const fyFilter = new OneEuro(1.6, 0.025);
+let handState = { found: false, mode: "none", steer: 0, label: "No hand" };
+
+async function toggleHandTracking(forceVal) {
+  const next = typeof forceVal === "boolean" ? forceVal : !state.handOn;
+  state.handOn = next;
+  syncToggleButtons();
+  if (!next) {
+    state.handStatus = "Off";
+    handState.found = false;
+    return;
+  }
+  if (!state.camActive) {
+    state.handOn = false;
+    state.handStatus = "Needs camera";
+    syncToggleButtons();
+    return;
+  }
+  if (handLandmarker || handLoading) return;
+  handLoading = true;
+  state.handStatus = "Loading AI...";
+  try {
+    const vision = await import("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18");
+    const fileset = await vision.FilesetResolver.forVisionTasks(
+      "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision@0.10.18/wasm"
+    );
+    handLandmarker = await vision.HandLandmarker.createFromOptions(fileset, {
+      baseOptions: {
+        modelAssetPath:
+          "https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task",
+        delegate: "GPU",
+      },
+      runningMode: "VIDEO",
+      numHands: 1,
+      minHandDetectionConfidence: 0.5,
+      minTrackingConfidence: 0.5,
+    });
+    state.handStatus = "Active";
+  } catch (err) {
+    console.warn("HandLandmarker load failed:", err);
+    state.handOn = false;
+    state.handStatus = "Unavailable";
+  } finally {
+    handLoading = false;
+    syncToggleButtons();
+  }
+}
+
+function isFingerUp(lm, mcp, pip, tip) {
+  const w = lm[0];
+  const dTip = Math.hypot(lm[tip].x - w.x, lm[tip].y - w.y);
+  const dPip = Math.hypot(lm[pip].x - w.x, lm[pip].y - w.y);
+  const seg =
+    Math.hypot(lm[mcp].x - lm[pip].x, lm[mcp].y - lm[pip].y) +
+    Math.hypot(lm[pip].x - lm[tip].x, lm[pip].y - lm[tip].y);
+  const span = Math.hypot(lm[mcp].x - lm[tip].x, lm[mcp].y - lm[tip].y);
+  return dTip > dPip * 1.05 && span > 0.78 * seg;
+}
+
+let lastHandRunMs = 0;
+function processHandTracking(nowMs) {
+  if (!state.handOn || !handLandmarker || !state.camActive || videoEl.readyState < 2) return;
+  if (nowMs - lastHandRunMs < 30 || videoEl.currentTime === lastHandVideoTime) return;
+  lastHandRunMs = nowMs;
+  lastHandVideoTime = videoEl.currentTime;
+
+  const out = handLandmarker.detectForVideo(videoEl, nowMs);
+  if (!out.landmarks || out.landmarks.length === 0) {
+    handState = { found: false, mode: "none", steer: 0, label: "No hand" };
+    if (sketch.drawing && state.mode === "draw") finishStroke();
+    return;
+  }
+
+  const lm = out.landmarks[0];
+  const mirror = state.camFacing === "user";
+  const tipXNorm = mirror ? 1 - lm[8].x : lm[8].x;
+  const tipYNorm = lm[8].y;
+  const tSec = nowMs / 1000;
+  const sx = fxFilter.filter(tipXNorm * window.innerWidth, tSec);
+  const sy = fyFilter.filter(tipYNorm * window.innerHeight, tSec);
+
+  const idx = isFingerUp(lm, 5, 6, 8);
+  const mid = isFingerUp(lm, 9, 10, 12);
+  const rng = isFingerUp(lm, 13, 14, 16);
+  const pnk = isFingerUp(lm, 17, 18, 20);
+  const nUp = [idx, mid, rng, pnk].filter(Boolean).length;
+
+  // Air Drawing mode: index finger extended draws!
+  if (state.mode === "draw") {
+    sketch.cursor = { x: sx, y: sy };
+    const pointing = idx && !mid && !rng && !pnk;
+    sketch.cursorActive = pointing;
+    if (tSec < sketch.cooldownUntil) return;
+    if (pointing) {
+      if (!sketch.drawing) {
+        sketch.drawing = true;
+        sketch.current = [{ x: sx, y: sy }];
+      } else {
+        const last = sketch.current[sketch.current.length - 1];
+        if (Math.hypot(sx - last.x, sy - last.y) >= 3) {
+          sketch.current.push({ x: sx, y: sy });
+        }
+        // Auto-snap circle loop closure or brief 0.42s pause
+        if (sketch.wheels.length < 2 && sketch.current.length >= 12) {
+          const tight = detectCircleStroke(sketch.current, true);
+          if (tight && wheelNonOverlapping(tight)) {
+            finishStroke();
+            return;
+          }
+          if (!sketch.stillAnchor || Math.hypot(sx - sketch.stillAnchor.x, sy - sketch.stillAnchor.y) > 10) {
+            sketch.stillAnchor = { x: sx, y: sy };
+            sketch.stillSince = tSec;
+          } else if (tSec - sketch.stillSince >= 0.42) {
+            finishStroke();
+          }
+        }
+      }
+    } else if (sketch.drawing) {
+      finishStroke();
+    }
+    return;
+  }
+
+  // Hand Gesture Remote Control while driving
+  const palmX = (lm[0].x + lm[5].x + lm[9].x + lm[13].x + lm[17].x) / 5;
+  const pxDisplay = mirror ? 1 - palmX : palmX;
+  const dxTilt = (mirror ? -1 : 1) * (lm[9].x - lm[0].x);
+  const dyTilt = Math.max(0.05, lm[0].y - lm[9].y);
+  const steer = Math.max(-1, Math.min(1, 0.6 * (-dxTilt / (dyTilt * 0.55)) + 0.4 * ((0.5 - pxDisplay) / 0.28)));
+
+  if (nUp === 0) handState = { found: true, mode: "stop", steer: 0, label: "Fist: Brake" };
+  else if (idx && mid && !rng && !pnk) handState = { found: true, mode: "reverse", steer, label: "2-Finger: Reverse" };
+  else if (nUp >= 3) handState = { found: true, mode: "drive", steer: Math.abs(steer) < 0.16 ? 0 : steer, label: "Palm: Drive & Steer" };
+  else handState = { found: true, mode: "neutral", steer: 0, label: "Hand idle" };
+}
+
+// =========================================================================
+// Direct Touchscreen / Mouse Drawing
+// =========================================================================
+let activePointerId = null;
+drawCanvas.addEventListener("pointerdown", (ev) => {
+  if (state.mode !== "draw") return;
+  activePointerId = ev.pointerId;
+  drawCanvas.setPointerCapture(ev.pointerId);
+  sketch.drawing = true;
+  sketch.cursor = { x: ev.clientX, y: ev.clientY };
+  sketch.cursorActive = true;
+  sketch.current = [{ x: ev.clientX, y: ev.clientY }];
+});
+drawCanvas.addEventListener("pointermove", (ev) => {
+  if (activePointerId !== ev.pointerId || !sketch.drawing) return;
+  const last = sketch.current[sketch.current.length - 1];
+  sketch.cursor = { x: ev.clientX, y: ev.clientY };
+  if (Math.hypot(ev.clientX - last.x, ev.clientY - last.y) >= 3) {
+    sketch.current.push({ x: ev.clientX, y: ev.clientY });
+  }
+});
+function endPointer(ev) {
+  if (activePointerId !== ev.pointerId) return;
+  activePointerId = null;
+  sketch.cursorActive = false;
+  if (sketch.drawing) finishStroke();
+}
+drawCanvas.addEventListener("pointerup", endPointer);
+drawCanvas.addEventListener("pointercancel", endPointer);
+
+// =========================================================================
+// Camera Startup & Switching
+// =========================================================================
+async function startCamera(facing = "environment") {
+  if (state.camStream) {
+    state.camStream.getTracks().forEach((t) => t.stop());
+    state.camStream = null;
+  }
+  state.camFacing = facing;
+  try {
+    let stream;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: {
+          facingMode: { exact: facing },
+          width: { ideal: 1280 },
+          height: { ideal: 720 },
+          frameRate: { ideal: 60, min: 24 },
+        },
+        audio: false,
+      });
+    } catch (_e) {
+      stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
+        audio: false,
+      });
+    }
+    state.camStream = stream;
+    videoEl.srcObject = stream;
+    videoEl.classList.toggle("mirrored", facing === "user");
+    await videoEl.play();
+    state.camActive = true;
+    fallbackCanvas.style.display = "none";
+    videoEl.style.display = "block";
+    const s = stream.getVideoTracks()[0]?.getSettings?.() || {};
+    state.camLabel = s.width && s.height ? `${s.width}x${s.height}` : "Live";
+    startGate.classList.add("hidden");
+    document.getElementById("btnBackCam").classList.toggle("primary", facing === "environment");
+    document.getElementById("btnFrontCam").classList.toggle("primary", facing === "user");
+    updateHUD();
+  } catch (_err) {
+    startDemoMode();
+  }
+}
+
+function startDemoMode() {
+  state.camActive = false;
+  state.camLabel = "Demo table";
+  videoEl.style.display = "none";
+  fallbackCanvas.style.display = "block";
+  drawFallbackTable();
+  startGate.classList.add("hidden");
+  updateHUD();
+}
+
+// =========================================================================
+// Resize Handler
+// =========================================================================
+function resizeAll() {
+  const w = window.innerWidth;
+  const h = window.innerHeight;
+  camera.aspect = w / Math.max(h, 1);
+  camera.updateProjectionMatrix();
+  renderer.setSize(w, h, false);
+  for (const c of [fallbackCanvas, roadCanvas, drawCanvas]) {
+    c.width = w;
+    c.height = h;
+  }
+  if (!state.camActive) drawFallbackTable();
+}
+window.addEventListener("resize", resizeAll);
+resizeAll();
+
+// =========================================================================
+// Driving Control Logic
+// =========================================================================
+function updateDriving(dt) {
+  const k = state.driveKeys;
+
+  if (state.mode === "transform") {
+    state.transformT += dt;
+    const t = Math.min(1, Math.max(0, (state.transformT - 0.35) / 0.85));
+    const ease = 1 - (1 - t) ** 3;
+    syncTruckMesh(ease, 0.45 + 0.55 * ease);
+    if (state.transformT >= 1.25) {
+      state.mode = "truck";
+      sketch.clear();
+      syncTruckMesh(1, 1);
+      truck.drive();
+      updateHUD();
+    }
+    return;
+  }
+
+  if (state.mode !== "truck") return;
+
+  // Smart Auto-Bypass maneuver
+  if (state.evadeTimer > 0) {
+    state.evadeTimer = Math.max(0, state.evadeTimer - dt);
+    const sgn = state.evadeSide === "right" ? 1 : -1;
+    if (state.evadeTimer > 1.0) {
+      truck.steerTarget = 0.65 * sgn;
+      truck.reverse();
+    } else if (state.evadeTimer > 0.25) {
+      truck.steerTarget = -0.55 * sgn;
+      truck.drive();
+    } else {
+      truck.steerTarget = 0.2 * sgn;
+      truck.drive();
+    }
+    if (state.evadeTimer === 0) {
+      truck.steerTarget = 0;
+      truck.stop();
+    }
+  } else if (k.brake) {
+    state.cruiseOn = false;
+    state.autoDriveOrigin = null;
+    truck.steerTarget = 0;
+    truck.stop();
+  } else if (k.drive || k.boost || k.reverse || k.left || k.right) {
+    state.autoDriveOrigin = null;
+    truck.steerTarget = (k.left ? 1 : 0) - (k.right ? 1 : 0);
+    if (k.drive || k.boost) {
+      if (obstacle.blocked) {
+        truck.stop();
+        state.cruiseOn = false;
+      } else {
+        truck.drive(k.boost);
+      }
+    } else if (k.reverse) {
+      state.cruiseOn = false;
+      truck.reverse();
+    } else if (state.cruiseOn && !obstacle.blocked) {
+      truck.drive();
+    } else if (Math.abs(truck.speed) < 0.2) {
+      truck.stop();
+    }
+  } else if (state.cruiseOn) {
+    if (obstacle.blocked) {
+      truck.stop();
+      state.cruiseOn = false;
+    } else {
+      truck.steerTarget = 0;
+      truck.drive();
+    }
+  } else if (state.handOn && handState.found) {
+    state.autoDriveOrigin = null;
+    if (handState.mode === "stop") {
+      truck.steerTarget = 0;
+      truck.stop();
+    } else if (handState.mode === "drive") {
+      if (obstacle.blocked) truck.stop();
+      else { truck.steerTarget = handState.steer; truck.drive(); }
+    } else if (handState.mode === "reverse") {
+      truck.steerTarget = handState.steer;
+      truck.reverse();
+    } else {
+      truck.steerTarget = 0;
+      truck.stop();
+    }
+  } else {
+    // Initial spawn cruise stops smoothly after ~11 world units so it sits cleanly on screen
+    if (state.autoDriveOrigin) {
+      if (obstacle.blocked || Math.hypot(truck.x - state.autoDriveOrigin.x, truck.z - state.autoDriveOrigin.z) > 9.5) {
+        truck.stop();
+        state.autoDriveOrigin = null;
+      }
+    } else {
+      truck.steerTarget = 0;
+      truck.stop();
+    }
+  }
+
+  truck.step(dt);
+  syncTruckMesh(1, 1);
+}
+
+// =========================================================================
+// HUD Sync
+// =========================================================================
+function syncToggleButtons() {
+  const setT = (id, on) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.classList.toggle("toggled", on);
+    el.textContent = on ? "On" : "Off";
+  };
+  setT("togRoad", state.roadOn);
+  setT("togObstacle", state.obsOn);
+  setT("togVoice", state.voiceOn);
+  setT("togHand", state.handOn);
+  document.getElementById("btnRoadQuick").classList.toggle("toggled", state.roadOn);
+  document.getElementById("btnHandQuick").classList.toggle("toggled", state.handOn);
+  document.getElementById("btnCruise").classList.toggle("toggled", state.cruiseOn);
+  document.getElementById("stHand").textContent = state.handStatus;
+}
+
+function updateHUD() {
+  const isTruck = state.mode === "truck" || state.mode === "transform";
+  drawDock.classList.toggle("hidden", isTruck);
+  rcHud.classList.toggle("active", isTruck);
+  gearLabel.textContent = `SPEED ${state.speedLevel}/4`;
+
+  const wc = sketch.wheels.length;
+  document.getElementById("sp1").className = "step-pill " + (wc >= 1 ? "done" : "now");
+  document.getElementById("sp2").className = "step-pill " + (wc >= 2 ? "done" : wc === 1 ? "now" : "");
+  document.getElementById("sp3").className = "step-pill " + (wc >= 2 ? "now" : "");
+
+  if (isTruck) {
+    const kmh = Math.round(Math.abs(truck.speed) * 4.5);
+    speedBox.textContent = (truck.speed < -0.2 ? "REV " : "") + kmh + " KM/H";
+    if (obstacle.blocked) {
+      statusDot.className = "brand-dot warn";
+      coachBar.className = "warn";
+      coachText.textContent = obstacle.advice;
+      btnSmartEvade.classList.add("show");
+    } else {
+      statusDot.className = "brand-dot";
+      coachBar.className = "";
+      btnSmartEvade.classList.remove("show");
+      coachText.textContent =
+        state.handOn && handState.found
+          ? handState.label
+          : "Use DRIVE / REV / BRAKE / BOOST / SPEED +/- to drive";
+    }
+  } else {
+    statusDot.className = "brand-dot";
+    speedBox.textContent = `${wc}/2 WHEELS`;
+    coachBar.className = "";
+    btnSmartEvade.classList.remove("show");
+    if (wc === 0) coachText.textContent = "Step 1/3: Draw a circle on the table to create Wheel 1";
+    else if (wc === 1) coachText.textContent = "Step 2/3: Wheel 1 ready! Draw a 2nd circle beside it";
+    else coachText.textContent = "Step 3/3: 2 Wheels locked! Draw a car body over them";
+  }
+
+  document.getElementById("stCam").textContent = state.camLabel;
+  document.getElementById("stObs").textContent = !state.obsOn ? "Off" : obstacle.blocked ? "OBSTACLE!" : "Clear";
+  syncToggleButtons();
+}
+
+// =========================================================================
+// Wire UI Controls
+// =========================================================================
+document.getElementById("btnStartCam").addEventListener("click", () => startCamera("environment"));
+document.getElementById("btnStartDemo").addEventListener("click", startDemoMode);
+document.getElementById("btnBackCam").addEventListener("click", () => startCamera("environment"));
+document.getElementById("btnFrontCam").addEventListener("click", () => startCamera("user"));
+document.getElementById("btnFlipCam").addEventListener("click", () =>
+  startCamera(state.camFacing === "environment" ? "user" : "environment")
+);
+
+document.getElementById("btnPaint").addEventListener("click", () =>
+  applyTruckPaint(state.paint === "yellow" ? "red" : "yellow")
+);
+document.getElementById("btnUndo").addEventListener("click", () => { sketch.undo(); updateHUD(); });
+document.getElementById("btnClear").addEventListener("click", () => { sketch.clear(); updateHUD(); });
+document.getElementById("btnInstantTruck").addEventListener("click", spawnInstantTruck);
+document.getElementById("btnNewCar").addEventListener("click", resetToDrawMode);
+
+document.getElementById("btnSpeedDown").addEventListener("click", () => {
+  state.speedLevel = Math.max(1, state.speedLevel - 1);
+  if (state.cruiseOn) truck.drive();
+  updateHUD();
+});
+document.getElementById("btnSpeedUp").addEventListener("click", () => {
+  state.speedLevel = Math.min(4, state.speedLevel + 1);
+  if (state.cruiseOn) truck.drive();
+  updateHUD();
+});
+document.getElementById("btnCruise").addEventListener("click", () => {
+  state.cruiseOn = !state.cruiseOn;
+  state.autoDriveOrigin = null;
+  if (!state.cruiseOn) truck.stop();
+  updateHUD();
+});
+document.getElementById("btnRoadQuick").addEventListener("click", () => { state.roadOn = !state.roadOn; updateHUD(); });
+document.getElementById("btnHandQuick").addEventListener("click", () => toggleHandTracking());
+document.getElementById("btnSmartEvade").addEventListener("click", () => {
+  state.evadeSide = obstacle.side;
+  state.evadeTimer = 1.65;
+  state.cruiseOn = false;
+  state.autoDriveOrigin = null;
+});
+
+// Settings Sheet
+const setSheet = (open) => {
+  sheet.classList.toggle("open", open);
+  sheetBackdrop.classList.toggle("open", open);
+};
+document.getElementById("btnMenu").addEventListener("click", () => setSheet(!sheet.classList.contains("open")));
+document.getElementById("btnCloseSheet").addEventListener("click", () => setSheet(false));
+sheetBackdrop.addEventListener("click", () => setSheet(false));
+document.getElementById("togRoad").addEventListener("click", () => { state.roadOn = !state.roadOn; updateHUD(); });
+document.getElementById("togObstacle").addEventListener("click", () => { state.obsOn = !state.obsOn; if (!state.obsOn) obstacle.reset(); updateHUD(); });
+document.getElementById("togVoice").addEventListener("click", () => { state.voiceOn = !state.voiceOn; updateHUD(); });
+document.getElementById("togHand").addEventListener("click", () => toggleHandTracking());
+
+// Multi-Touch Hold Pedals & Steering
+document.querySelectorAll("[data-drive]").forEach((btn) => {
+  const key = btn.dataset.drive;
+  const press = (e) => {
+    e.preventDefault();
+    btn.classList.add("held");
+    state.driveKeys[key] = true;
+  };
+  const release = (e) => {
+    e.preventDefault();
+    btn.classList.remove("held");
+    state.driveKeys[key] = false;
+  };
+  btn.addEventListener("mousedown", press);
+  btn.addEventListener("mouseup", release);
+  btn.addEventListener("mouseleave", release);
+  btn.addEventListener("touchstart", press, { passive: false });
+  btn.addEventListener("touchend", release, { passive: false });
+  btn.addEventListener("touchcancel", release, { passive: false });
+});
+
+// Desktop Keyboard Controls
+const KEY_MAP = {
+  ArrowUp: "drive",
+  ArrowDown: "reverse",
+  ArrowLeft: "left",
+  ArrowRight: "right",
+  b: "brake",
+  B: "brake",
+  Shift: "boost",
+};
+window.addEventListener("keydown", (ev) => {
+  if (KEY_MAP[ev.key]) {
+    ev.preventDefault();
+    state.driveKeys[KEY_MAP[ev.key]] = true;
+  } else if (ev.key === " " && !ev.repeat) {
+    ev.preventDefault();
+    spawnInstantTruck();
+  } else if ((ev.key === "r" || ev.key === "R") && !ev.repeat) {
+    resetToDrawMode();
+  } else if ((ev.key === "c" || ev.key === "C") && !ev.repeat) {
+    sketch.clear();
+    updateHUD();
+  } else if ((ev.key === "z" || ev.key === "Z") && !ev.repeat) {
+    sketch.undo();
+    updateHUD();
+  } else if ((ev.key === "+" || ev.key === "=") && !ev.repeat) {
+    state.speedLevel = Math.min(4, state.speedLevel + 1);
+    updateHUD();
+  } else if (ev.key === "-" && !ev.repeat) {
+    state.speedLevel = Math.max(1, state.speedLevel - 1);
+    updateHUD();
+  }
+});
+window.addEventListener("keyup", (ev) => {
+  if (KEY_MAP[ev.key]) state.driveKeys[KEY_MAP[ev.key]] = false;
+});
+
+// =========================================================================
+// Native 120 Hz Render & Physics Loop (Automatically runs at 60/90/120/144 Hz!)
+// =========================================================================
+let hudTick = 0;
+function loop(nowMs) {
+  requestAnimationFrame(loop);
+
+  const rawDt = Math.max(0.001, (nowMs - state.lastFrameTime) / 1000);
+  state.lastFrameTime = nowMs;
+  const dt = Math.min(rawDt, 0.033);
+  state.fpsSmooth = state.fpsSmooth * 0.92 + (1 / rawDt) * 0.08;
+
+  // Async throttled hand tracking (~30 Hz) so 3D rendering stays locked up to 120 Hz
+  processHandTracking(nowMs);
+
+  // Real-time tabletop obstacle scan (~10 Hz)
+  if (nowMs - state.obsTickTime >= 95) {
+    state.obsTickTime = nowMs;
+    obstacle.update();
+  }
+
+  updateDriving(dt);
+  updateDust(dt);
+  renderRoadOverlay(nowMs / 1000);
+  renderSketchOverlay(dt, nowMs / 1000);
+  renderer.render(scene, camera);
+
+  // Update lightweight DOM telemetry at ~6 Hz
+  if (nowMs - hudTick >= 160) {
+    hudTick = nowMs;
+    const hz = Math.round(state.fpsSmooth);
+    hzBox.textContent = `${hz} HZ`;
+    document.getElementById("stFps").textContent = `${hz} Hz`;
+    if (state.mode === "truck") updateHUD();
+  }
+}
+
+updateHUD();
+requestAnimationFrame(loop);
