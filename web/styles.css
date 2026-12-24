@@ -625,8 +625,14 @@ svg.ic {
 .stat-k { font-size: 11px; color: var(--muted); }
 .stat-v { font-size: 13px; font-weight: 600; margin-top: 4px; }
 
+body.spot-pick-mode #drawCanvas {
+  pointer-events: auto;
+  cursor: cell;
+}
+
 @media (max-width: 540px) {
   .hz-divider, #hzBox { display: none; }
+  .btn-lbl-sm { display: none; }
   .top-hud .status-chip { height: 40px; padding: 0 10px; gap: 6px; }
   .top-hud button { min-width: 40px; min-height: 40px; padding: 0 10px; border-radius: 10px; }
   .top-hud button.icon-only { width: 40px; padding: 0; }
@@ -649,4 +655,98 @@ svg.ic {
   .cockpit-top {
     justify-content: flex-start;
   }
+}
+
+/* ---- Auto Landscape Racing Game Layout (Mobile & Wide Short Viewports) ---- */
+body.is-landscape .top-hud {
+  top: calc(8px + var(--safe-t));
+  left: calc(12px + var(--safe-l));
+  right: calc(12px + var(--safe-r));
+}
+
+body.is-landscape .top-hud .status-chip {
+  height: 38px;
+  padding: 0 10px;
+}
+
+body.is-landscape .top-hud button {
+  min-width: 38px;
+  min-height: 38px;
+  padding: 0 10px;
+  border-radius: 10px;
+}
+
+body.is-landscape .top-hud button.icon-only {
+  width: 38px;
+  padding: 0;
+}
+
+body.is-landscape #advisorWrap {
+  top: calc(52px + var(--safe-t));
+}
+
+body.is-landscape #coachBar {
+  padding: 6px 12px;
+  font-size: 12px;
+}
+
+body.is-landscape #rcHud {
+  bottom: calc(10px + var(--safe-b));
+  left: calc(14px + var(--safe-l));
+  right: calc(14px + var(--safe-r));
+  gap: 6px;
+}
+
+body.is-landscape .cockpit-top {
+  justify-content: center;
+  position: fixed;
+  bottom: calc(12px + var(--safe-b));
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: calc(100vw - 380px);
+  z-index: 22;
+}
+
+body.is-landscape .rc-steer {
+  width: 58px;
+  height: 58px;
+  border-radius: 14px;
+}
+
+body.is-landscape .rc-pedal {
+  min-width: 58px;
+  height: 56px;
+  padding: 0 10px;
+  border-radius: 12px;
+}
+
+body.is-landscape .rc-pedal.drive-main {
+  min-width: 72px;
+  height: 62px;
+}
+
+body.is-landscape #drawDock {
+  bottom: calc(10px + var(--safe-b));
+  flex-direction: row;
+  justify-content: center;
+  gap: 12px;
+}
+
+@media (max-height: 500px) and (orientation: landscape) {
+  .cockpit-top {
+    position: static !important;
+    transform: none !important;
+    max-width: 100% !important;
+    justify-content: center;
+    margin-bottom: 2px;
+  }
+  .cockpit-top > button, .gear-box, .gear-box button {
+    min-height: 32px;
+    height: 32px;
+    font-size: 11px;
+  }
+  .rc-steer { width: 52px; height: 50px; }
+  .rc-pedal { min-width: 52px; height: 50px; font-size: 11px; }
+  .rc-pedal.drive-main { min-width: 64px; height: 54px; }
+  .pedal-sub { display: none; }
 }

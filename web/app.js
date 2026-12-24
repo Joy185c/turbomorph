@@ -49,6 +49,9 @@ const state = {
   cruiseOn: false,
   speedLevel: 2,         // 1..4
   sizeMul: 1.0,          // user fine-tune multiplier (0.55..1.65)
+  anchorOn: true,        // track floor spot so truck stays grounded when moving phone
+  spotPickMode: false,   // tap camera floor to relocate & pin truck
+  isLandscape: false,    // auto-detected phone orientation
   coachAutoHideAt: 0,    // timestamp (ms) when idle coach pill fades out
   fpsSmooth: 60,
   lastFrameTime: performance.now(),
@@ -140,25 +143,52 @@ const scene = new THREE.Scene();
 // ~46 deg vertical FOV in landscape) looking naturally down onto the floor / countertop (Y = 0).
 const camera = new THREE.PerspectiveCamera(46, window.innerWidth / Math.max(window.innerHeight, 1), 0.5, 220);
 
+// Base camera offset (shifted slightly by floor spot-anchor optical tracker as phone pans)
+const camBasePos = new THREE.Vector3(0, 12.0, 18.5);
+const camBaseTarget = new THREE.Vector3(0, 0, -1.5);
+const camAnchorOffset = new THREE.Vector3(0, 0, 0);
+const camAnchorSmooth = new THREE.Vector3(0, 0, 0);
+
 function updateCameraProjection() {
   const w = window.innerWidth;
   const h = Math.max(window.innerHeight, 1);
   const aspect = w / h;
+  const land = window.matchMedia
+    ? window.matchMedia("(orientation: landscape)").matches || aspect > 1.08
+    : aspect > 1.08;
+  state.isLandscape = land;
+  document.body.classList.toggle("is-landscape", land);
+
   camera.aspect = aspect;
-  if (aspect < 1.0) {
-    // Portrait phone: maintain ~58 deg horizontal FOV so the truck feels true-to-room-scale
+  if (!land) {
+    // Portrait phone: lock ~58 deg horizontal FOV so truck feels true-to-room-scale
     const hfovRad = (58 * Math.PI) / 180;
     const vfovDeg = (2 * Math.atan(Math.tan(hfovRad / 2) / Math.max(aspect, 0.35)) * 180) / Math.PI;
     camera.fov = Math.max(48, Math.min(82, vfovDeg));
-    camera.position.set(0, 12.2, 20.5);
-    camera.lookAt(0, 0, -1.5);
+    camBasePos.set(0, 12.2, 20.5);
+    camBaseTarget.set(0, 0, -1.5);
   } else {
-    // Landscape phone / desktop
-    camera.fov = 45;
-    camera.position.set(0, 12.0, 18.5);
-    camera.lookAt(0, 0, -1.5);
+    // Landscape racing mode: wider view with clear floor track left/right/ahead
+    camera.fov = aspect > 1.85 ? 42 : 46;
+    camBasePos.set(0, 11.4, 18.2);
+    camBaseTarget.set(0, 0, -1.2);
   }
+  applyCameraTransform();
   camera.updateProjectionMatrix();
+}
+
+function applyCameraTransform() {
+  camAnchorSmooth.lerp(camAnchorOffset, 0.28);
+  camera.position.set(
+    camBasePos.x + camAnchorSmooth.x,
+    camBasePos.y,
+    camBasePos.z + camAnchorSmooth.z
+  );
+  camera.lookAt(
+    camBaseTarget.x + camAnchorSmooth.x,
+    camBaseTarget.y,
+    camBaseTarget.z + camAnchorSmooth.z
+  );
 }
 updateCameraProjection();
 
@@ -347,7 +377,19 @@ new GLTFLoader().load(
     for (const id of order) {
       const w = model.getObjectByName("wheel_" + id);
       const sp = model.getObjectByName("spring_" + id);
-      if (w) truckParts.wheels.push({ id, node: w });
+      if (w) {
+        // Wrap front wheels inside a steerPivot so tires visually steer left/right like a real car
+        let steerPivot = null;
+        if (id.startsWith("F") && w.parent) {
+          steerPivot = new THREE.Group();
+          steerPivot.name = "steer_" + id;
+          steerPivot.position.copy(w.position);
+          w.parent.add(steerPivot);
+          steerPivot.add(w);
+          w.position.set(0, 0, 0);
+        }
+        truckParts.wheels.push({ id, node: w, steerPivot });
+      }
       if (sp) truckParts.springs.push(sp);
     }
     if (truckParts.bodyGroup) {
@@ -439,6 +481,9 @@ const truck = {
   brake: 14.0,
   steerTarget: 0,
   steerSmooth: 0,
+  accelNow: 0,
+  driftFactor: 0,
+  isDrifting: false,
   distance: 0,
   wheelAngles: [0, 0, 0, 0],
   springs: [new SpringCorner(), new SpringCorner(), new SpringCorner(), new SpringCorner()],
@@ -452,6 +497,9 @@ const truck = {
     this.targetSpeed = 0;
     this.steerTarget = 0;
     this.steerSmooth = 0;
+    this.accelNow = 0;
+    this.driftFactor = 0;
+    this.isDrifting = false;
     this.distance = 0;
     this.wheelAngles = [0, 0, 0, 0];
     this.springs.forEach((s) => { s.pos = 0; s.vel = 0; });
@@ -474,39 +522,59 @@ const truck = {
   stop() {
     this.targetSpeed = 0;
   },
-  step(dt) {
-    // Acceleration / braking
-    const braking = this.targetSpeed === 0 || this.speed * this.targetSpeed < 0;
-    const rate = braking ? this.brake : this.accel;
-    if (this.speed < this.targetSpeed) {
-      this.speed = Math.min(this.targetSpeed, this.speed + rate * dt);
-    } else if (this.speed > this.targetSpeed) {
-      this.speed = Math.max(this.targetSpeed, this.speed - rate * dt);
+  step(dt, coasting = false, handbrake = false) {
+    // Realistic torque curve (snappy low-end launch, smooth climb near top speed) + natural coasting drag
+    const prevSpeed = this.speed;
+    if (coasting && !handbrake) {
+      const drag = 3.2 + Math.abs(this.speed) * 0.42;
+      if (Math.abs(this.speed) <= drag * dt) this.speed = 0;
+      else this.speed -= Math.sign(this.speed) * drag * dt;
+    } else {
+      const braking = handbrake || this.targetSpeed === 0 || this.speed * this.targetSpeed < 0;
+      const topRef = Math.max(this.maxSpeed * (GEAR_MULT[state.speedLevel] || 1), 1);
+      const speedFrac = Math.min(1, Math.abs(this.speed) / topRef);
+      const torque = braking ? 1.0 : (1.28 - 0.52 * speedFrac);
+      const rate = (braking ? this.brake : this.accel) * torque;
+      if (this.speed < this.targetSpeed) {
+        this.speed = Math.min(this.targetSpeed, this.speed + rate * dt);
+      } else if (this.speed > this.targetSpeed) {
+        this.speed = Math.max(this.targetSpeed, this.speed - rate * dt);
+      }
     }
+    this.accelNow = (this.speed - prevSpeed) / Math.max(dt, 1e-4);
 
-    // Smooth steering ramp (feels buttery at 120 Hz!)
-    const sRate = Math.abs(this.steerTarget) > Math.abs(this.steerSmooth) ? 8.0 : 10.0;
+    // Progressive steering ramp + speed-sensitive max lock for race-car precision
+    const sRate = Math.abs(this.steerTarget) > Math.abs(this.steerSmooth) ? 9.5 : 11.5;
     const diff = this.steerTarget - this.steerSmooth;
     const stepS = sRate * dt;
     this.steerSmooth = Math.abs(diff) <= stepS ? this.steerTarget : this.steerSmooth + Math.sign(diff) * stepS;
 
-    // Bicycle model steering
+    // Handbrake drift while turning at speed
+    const drifting = handbrake && Math.abs(this.speed) > 2.2 && Math.abs(this.steerSmooth) > 0.25;
+    this.isDrifting = drifting;
+    this.driftFactor += ((drifting ? 1 : 0) - this.driftFactor) * Math.min(1, dt * 8);
+
+    const speedNorm = Math.min(1, Math.abs(this.speed) / 10);
+    const maxSteerDeg = (drifting ? 34 : 28) * (1 - 0.22 * speedNorm);
     const wheelbase = WHEELBASE_UNITS * this.scale;
-    const steerAng = (26 * Math.PI / 180) * this.steerSmooth;
+    const steerAng = (maxSteerDeg * Math.PI / 180) * this.steerSmooth;
     if (Math.abs(this.speed) > 1e-4) {
-      this.heading += (this.speed / wheelbase) * Math.tan(steerAng) * dt;
+      const turnMult = drifting ? 1.55 : 1.0;
+      this.heading += (this.speed / wheelbase) * Math.tan(steerAng) * turnMult * dt;
     }
 
     const f = this.forwardVec();
-    let nx = this.x + f.x * this.speed * dt;
-    let nz = this.z + f.z * this.speed * dt;
+    const r = this.rightVec();
+    const slipLat = drifting ? -this.steerSmooth * this.speed * 0.28 : 0;
+    let nx = this.x + (f.x * this.speed + r.x * slipLat) * dt;
+    let nz = this.z + (f.z * this.speed + r.z * slipLat) * dt;
 
-    // Keep truck comfortably inside visible countertop bounds
-    const padX = 16.0;
-    const minZ = -19.0;
+    // Keep truck comfortably inside visible floor area (adjusted to current camera anchor offset)
+    const padX = (state.isLandscape ? 17.5 : 12.5) + Math.abs(camAnchorSmooth.x);
+    const minZ = -19.5;
     const maxZ = 6.5;
-    if (nx < -padX || nx > padX || nz < minZ || nz > maxZ) {
-      nx = Math.max(-padX, Math.min(padX, nx));
+    if (nx < camAnchorSmooth.x - padX || nx > camAnchorSmooth.x + padX || nz < minZ || nz > maxZ) {
+      nx = Math.max(camAnchorSmooth.x - padX, Math.min(camAnchorSmooth.x + padX, nx));
       nz = Math.max(minZ, Math.min(maxZ, nz));
       this.speed = 0;
       this.targetSpeed = 0;
@@ -522,30 +590,31 @@ const truck = {
     const dAng = (this.speed * dt) / Math.max(radiusWorld, 0.1);
     for (let i = 0; i < 4; i++) this.wheelAngles[i] += dAng;
 
-    // 4-corner suspension response
+    // Active race suspension: road bumps + real acceleration squat / brake dive + cornering body roll
     const speedRatio = Math.abs(this.speed) / Math.max(this.maxSpeed, 1);
     for (let i = 0; i < 4; i++) {
       const ph = this.distance * 0.9 + i * 1.7;
-      const bump = 0.9 * Math.sin(ph * 2.3) + 0.5 * Math.sin(ph * 5.1 + i);
-      this.springs[i].step(dt, 5.5 * bump * speedRatio);
+      const bump = 0.85 * Math.sin(ph * 2.3) + 0.45 * Math.sin(ph * 5.1 + i);
+      this.springs[i].step(dt, 4.8 * bump * speedRatio);
     }
-    const squat = Math.max(-1, Math.min(1, (this.targetSpeed - this.speed) / 8)) * 0.025;
-    this.springs[0].pos += squat * dt * 4;
-    this.springs[1].pos += squat * dt * 4;
-    this.springs[2].pos -= squat * dt * 4;
-    this.springs[3].pos -= squat * dt * 4;
+    const pitchPush = Math.max(-1, Math.min(1, this.accelNow / 14)) * 0.032;
+    const rollPush = this.steerSmooth * Math.min(1.2, speedRatio) * 0.036;
+    this.springs[0].pos += (pitchPush - rollPush) * dt * 5;
+    this.springs[1].pos += (pitchPush + rollPush) * dt * 5;
+    this.springs[2].pos += (-pitchPush - rollPush) * dt * 5;
+    this.springs[3].pos += (-pitchPush + rollPush) * dt * 5;
 
-    // Dust particles behind rear tires when moving
-    if (Math.abs(this.speed) > 1.8 && Math.random() < Math.min(0.6, speedRatio * dt * 28)) {
-      const r = this.rightVec();
+    // Tire smoke / dust behind rear wheels (extra heavy while drifting or boosting!)
+    const smokeProb = drifting ? 0.95 : Math.min(0.6, speedRatio * dt * 28);
+    if (Math.abs(this.speed) > 1.6 && Math.random() < smokeProb) {
       const s = this.scale;
       for (const sx of [-1, 1]) {
         emitDust(
           this.x - f.x * 1.6 * s + r.x * sx * 1.55 * s,
           this.z - f.z * 1.6 * s + r.z * sx * 1.55 * s,
-          -f.x * this.speed * 0.18,
-          -f.z * this.speed * 0.18,
-          s
+          -f.x * this.speed * 0.18 + (drifting ? -r.x * this.steerSmooth * 1.4 : 0),
+          -f.z * this.speed * 0.18 + (drifting ? -r.z * this.steerSmooth * 1.4 : 0),
+          drifting ? s * 1.25 : s
         );
       }
     }
@@ -572,6 +641,9 @@ function syncTruckMesh(alpha = 1, extraScale = 1) {
   }
   for (let i = 0; i < truckParts.wheels.length; i++) {
     const w = truckParts.wheels[i];
+    if (w.steerPivot) {
+      w.steerPivot.rotation.y = (28 * Math.PI / 180) * truck.steerSmooth;
+    }
     // Left wheels are mirrored 180 deg around Y, so spin around local X reverses
     const sign = w.id[1] === "L" ? 1 : -1;
     w.node.rotation.x = sign * truck.wheelAngles[i];
@@ -827,6 +899,9 @@ function spawnInstantTruck() {
   if (truckRoot) truckRoot.visible = true;
   shadowPlane.visible = true;
   contactBlob.visible = true;
+  syncTruckMesh(1, 1);
+  const sp = tableToScreen(truck.x, truck.z, 0);
+  spotAnchor.pinAt(sp.x, sp.y);
   truck.drive();
   updateHUD();
 }
@@ -837,6 +912,9 @@ function resetToDrawMode() {
   state.evadeTimer = 0;
   state.wasBlocked = false;
   state.autoDriveOrigin = null;
+  state.spotPickMode = false;
+  document.body.classList.remove("spot-pick-mode");
+  spotAnchor.reset();
   Object.keys(state.driveKeys).forEach((k) => { state.driveKeys[k] = false; });
   document.querySelectorAll(".held").forEach((el) => el.classList.remove("held"));
   sketch.clear();
@@ -977,6 +1055,18 @@ function renderSketchOverlay(dt, nowSec) {
     if (sketch.cursor && (sketch.drawing || state.handOn)) {
       drawGoldenTip(sketch.cursor.x, sketch.cursor.y, sketch.cursorActive);
     }
+  }
+
+  // Subtle floor spot pin pulse confirming anchor lock
+  if (spotAnchor.pinScreen && performance.now() - spotAnchor.pulseAt < 850) {
+    const f = (performance.now() - spotAnchor.pulseAt) / 850;
+    dctx.save();
+    dctx.strokeStyle = `rgba(0, 168, 255, ${(1 - f).toFixed(2)})`;
+    dctx.lineWidth = 2.5;
+    dctx.beginPath();
+    dctx.arc(spotAnchor.pinScreen.x, spotAnchor.pinScreen.y, 12 + f * 38, 0, Math.PI * 2);
+    dctx.stroke();
+    dctx.restore();
   }
 
   // Update & render transformation sparks
@@ -1470,10 +1560,157 @@ function processHandTracking(nowMs) {
 }
 
 // =========================================================================
-// Direct Touchscreen / Mouse Drawing
+// Floor Spot Anchor Tracker (Pins the 3D truck to the chosen real-world spot
+// so subtle phone panning shifts the camera opposite to the floor motion!)
+// =========================================================================
+const anchorCanvas = document.createElement("canvas");
+anchorCanvas.width = 160;
+anchorCanvas.height = 90;
+const anchorCtx = anchorCanvas.getContext("2d", { willReadFrequently: true });
+
+const spotAnchor = {
+  template: null,
+  patchSize: 18,
+  tx: 80,
+  ty: 45,
+  grayBuf: new Uint8Array(160 * 90),
+  pinScreen: null,
+  pulseAt: 0,
+
+  captureGray() {
+    if (!state.camActive || videoEl.videoWidth === 0) return false;
+    anchorCtx.save();
+    if (state.camFacing === "user") {
+      anchorCtx.translate(160, 0);
+      anchorCtx.scale(-1, 1);
+    }
+    anchorCtx.drawImage(videoEl, 0, 0, 160, 90);
+    anchorCtx.restore();
+    const d = anchorCtx.getImageData(0, 0, 160, 90).data;
+    const g = this.grayBuf;
+    for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+      g[p] = (d[i] * 77 + d[i + 1] * 150 + d[i + 2] * 29) >> 8;
+    }
+    return true;
+  },
+
+  pinAt(screenX, screenY) {
+    camAnchorOffset.set(0, 0, 0);
+    camAnchorSmooth.set(0, 0, 0);
+    this.pinScreen = { x: screenX, y: screenY };
+    this.pulseAt = performance.now();
+    if (!state.anchorOn || !this.captureGray()) {
+      this.template = null;
+      return;
+    }
+    const cx = Math.max(12, Math.min(148, Math.round((screenX / Math.max(window.innerWidth, 1)) * 160)));
+    const cy = Math.max(12, Math.min(78, Math.round((screenY / Math.max(window.innerHeight, 1)) * 90)));
+    this.tx = cx;
+    this.ty = cy;
+    const half = this.patchSize >> 1;
+    const tmpl = new Uint8Array(this.patchSize * this.patchSize);
+    let idx = 0;
+    for (let y = -half; y < half; y++) {
+      for (let x = -half; x < half; x++) {
+        tmpl[idx++] = this.grayBuf[(cy + y) * 160 + (cx + x)];
+      }
+    }
+    this.template = tmpl;
+  },
+
+  reset() {
+    this.template = null;
+    this.pinScreen = null;
+    camAnchorOffset.set(0, 0, 0);
+    camAnchorSmooth.set(0, 0, 0);
+  },
+
+  update() {
+    if (!state.anchorOn || !state.camActive || state.mode !== "truck" || !this.template) return;
+    if (!this.captureGray()) return;
+    const half = this.patchSize >> 1;
+    const search = 10;
+    let bestErr = Infinity;
+    let bestX = this.tx;
+    let bestY = this.ty;
+    const g = this.grayBuf;
+    const tmpl = this.template;
+
+    for (let dy = -search; dy <= search; dy += 2) {
+      const cy = this.ty + dy;
+      if (cy - half < 0 || cy + half >= 90) continue;
+      for (let dx = -search; dx <= search; dx += 2) {
+        const cx = this.tx + dx;
+        if (cx - half < 0 || cx + half >= 160) continue;
+        let err = 0;
+        for (let py = 0; py < this.patchSize; py += 2) {
+          const row = (cy - half + py) * 160 + (cx - half);
+          const tRow = py * this.patchSize;
+          for (let px = 0; px < this.patchSize; px += 2) {
+            err += Math.abs(g[row + px] - tmpl[tRow + px]);
+          }
+        }
+        if (err < bestErr) {
+          bestErr = err;
+          bestX = cx;
+          bestY = cy;
+        }
+      }
+    }
+
+    const avgErr = bestErr / 81;
+    if (avgErr < 26) {
+      const mdx = bestX - this.tx;
+      const mdy = bestY - this.ty;
+      // Convert floor pixel displacement to subtle counter-panning camera offset
+      const span = getVisibleFloorSpan(-2.0);
+      camAnchorOffset.x = Math.max(-7.5, Math.min(7.5, camAnchorOffset.x - (mdx / 160) * span * 0.9));
+      camAnchorOffset.z = Math.max(-6.5, Math.min(6.5, camAnchorOffset.z - (mdy / 90) * span * 0.65));
+      this.tx = bestX;
+      this.ty = bestY;
+      // Slowly refresh template so gentle lighting changes stay locked
+      let idx = 0;
+      for (let y = -half; y < half; y++) {
+        for (let x = -half; x < half; x++) {
+          tmpl[idx] = (tmpl[idx] * 7 + g[(bestY + y) * 160 + (bestX + x)]) >> 3;
+          idx++;
+        }
+      }
+    } else {
+      // Lost patch (fast whip-pan): smoothly re-anchor where the user stops
+      this.tx = Math.max(12, Math.min(148, this.tx));
+      this.ty = Math.max(12, Math.min(78, this.ty));
+      let idx = 0;
+      for (let y = -half; y < half; y++) {
+        for (let x = -half; x < half; x++) {
+          tmpl[idx++] = g[(this.ty + y) * 160 + (this.tx + x)];
+        }
+      }
+    }
+  },
+};
+
+// =========================================================================
+// Direct Touchscreen / Mouse Drawing + Tap-to-Pin Spot Selection
 // =========================================================================
 let activePointerId = null;
 drawCanvas.addEventListener("pointerdown", (ev) => {
+  if (state.spotPickMode && (state.mode === "truck" || state.mode === "transform")) {
+    const pt = screenToTable(ev.clientX, ev.clientY);
+    truck.x = pt.x;
+    truck.z = pt.z;
+    truck.speed = 0;
+    truck.targetSpeed = 0;
+    state.cruiseOn = false;
+    spotAnchor.pinAt(ev.clientX, ev.clientY);
+    obstacle.reset();
+    if (state.camActive) obstacle.calibrate();
+    state.spotPickMode = false;
+    document.body.classList.remove("spot-pick-mode");
+    syncTruckMesh(1, 1);
+    updateHUD();
+    return;
+  }
   if (state.mode !== "draw") return;
   activePointerId = ev.pointerId;
   drawCanvas.setPointerCapture(ev.pointerId);
@@ -1566,13 +1803,22 @@ function resizeAll() {
     c.width = w;
     c.height = h;
   }
+  if (state.mode === "truck" || state.mode === "transform") {
+    truck.scale = getIdealTruckScale();
+    syncTruckMesh(1, 1);
+  }
   if (!state.camActive) drawFallbackTable();
+  updateHUD();
 }
 window.addEventListener("resize", resizeAll);
+window.addEventListener("orientationchange", () => setTimeout(resizeAll, 120));
+if (window.screen?.orientation?.addEventListener) {
+  window.screen.orientation.addEventListener("change", () => setTimeout(resizeAll, 120));
+}
 resizeAll();
 
 // =========================================================================
-// Driving Control Logic
+// Driving Control Logic (Realistic Arcade-Sim Physics + Drift + Spot Lock)
 // =========================================================================
 function updateDriving(dt) {
   const k = state.driveKeys;
@@ -1586,6 +1832,8 @@ function updateDriving(dt) {
       state.mode = "truck";
       sketch.clear();
       syncTruckMesh(1, 1);
+      const sp = tableToScreen(truck.x, truck.z, 0);
+      spotAnchor.pinAt(sp.x, sp.y);
       truck.drive();
       updateHUD();
     }
@@ -1593,6 +1841,9 @@ function updateDriving(dt) {
   }
 
   if (state.mode !== "truck") return;
+
+  let coasting = false;
+  let handbrake = false;
 
   // Smart Auto-Bypass maneuver
   if (state.evadeTimer > 0) {
@@ -1615,7 +1866,9 @@ function updateDriving(dt) {
   } else if (k.brake) {
     state.cruiseOn = false;
     state.autoDriveOrigin = null;
-    truck.steerTarget = 0;
+    handbrake = true;
+    // Allow steering during brake at speed to trigger controlled handbrake DRIFT!
+    truck.steerTarget = (k.left ? 1 : 0) - (k.right ? 1 : 0);
     truck.stop();
   } else if (k.drive || k.boost || k.reverse || k.left || k.right) {
     state.autoDriveOrigin = null;
@@ -1632,8 +1885,8 @@ function updateDriving(dt) {
       truck.reverse();
     } else if (state.cruiseOn && !obstacle.blocked) {
       truck.drive();
-    } else if (Math.abs(truck.speed) < 0.2) {
-      truck.stop();
+    } else {
+      coasting = true;
     }
   } else if (state.cruiseOn) {
     if (obstacle.blocked) {
@@ -1646,6 +1899,7 @@ function updateDriving(dt) {
   } else if (state.handOn && handState.found) {
     state.autoDriveOrigin = null;
     if (handState.mode === "stop") {
+      handbrake = true;
       truck.steerTarget = 0;
       truck.stop();
     } else if (handState.mode === "drive") {
@@ -1655,23 +1909,22 @@ function updateDriving(dt) {
       truck.steerTarget = handState.steer;
       truck.reverse();
     } else {
-      truck.steerTarget = 0;
-      truck.stop();
+      coasting = true;
     }
   } else {
-    // Initial spawn cruise stops smoothly after ~11 world units so it sits cleanly on screen
+    // Initial spawn roll stops smoothly after driving into view; afterwards coast naturally!
     if (state.autoDriveOrigin) {
-      if (obstacle.blocked || Math.hypot(truck.x - state.autoDriveOrigin.x, truck.z - state.autoDriveOrigin.z) > 9.5) {
+      if (obstacle.blocked || Math.hypot(truck.x - state.autoDriveOrigin.x, truck.z - state.autoDriveOrigin.z) > 7.5) {
         truck.stop();
         state.autoDriveOrigin = null;
       }
     } else {
       truck.steerTarget = 0;
-      truck.stop();
+      coasting = true;
     }
   }
 
-  truck.step(dt);
+  truck.step(dt, coasting, handbrake);
   syncTruckMesh(1, 1);
 }
 
@@ -1685,10 +1938,12 @@ function syncToggleButtons() {
     el.classList.toggle("toggled", on);
     el.textContent = on ? "On" : "Off";
   };
+  setT("togAnchor", state.anchorOn);
   setT("togRoad", state.roadOn);
   setT("togObstacle", state.obsOn);
   setT("togVoice", state.voiceOn);
   setT("togHand", state.handOn);
+  document.getElementById("btnSpotPin").classList.toggle("toggled", state.spotPickMode);
   document.getElementById("btnRoadQuick").classList.toggle("toggled", state.roadOn);
   document.getElementById("btnHandQuick").classList.toggle("toggled", state.handOn);
   document.getElementById("btnCruise").classList.toggle("toggled", state.cruiseOn);
@@ -1699,6 +1954,7 @@ function updateHUD() {
   const isTruck = state.mode === "truck" || state.mode === "transform";
   drawDock.classList.toggle("hidden", isTruck);
   rcHud.classList.toggle("active", isTruck);
+  document.getElementById("btnSpotPin").style.display = isTruck ? "inline-flex" : "none";
   gearLabel.textContent = `SPEED ${state.speedLevel}/4`;
 
   const wc = sketch.wheels.length;
@@ -1708,8 +1964,14 @@ function updateHUD() {
 
   if (isTruck) {
     const kmh = Math.round(Math.abs(truck.speed) * 4.5);
-    speedBox.textContent = (truck.speed < -0.2 ? "REV " : "") + kmh + " KM/H";
-    if (obstacle.blocked) {
+    const driftTag = truck.isDrifting ? " DRIFT" : "";
+    speedBox.textContent = (truck.speed < -0.2 ? "REV " : "") + kmh + " KM/H" + driftTag;
+    if (state.spotPickMode) {
+      statusDot.className = "brand-dot";
+      coachBar.className = "";
+      btnSmartEvade.classList.remove("show");
+      coachText.textContent = "Tap any floor spot to pin the truck there";
+    } else if (obstacle.blocked) {
       statusDot.className = "brand-dot warn";
       coachBar.className = "warn";
       coachText.textContent = obstacle.advice;
@@ -1761,6 +2023,20 @@ document.getElementById("btnUndo").addEventListener("click", () => { sketch.undo
 document.getElementById("btnClear").addEventListener("click", () => { sketch.clear(); updateHUD(); });
 document.getElementById("btnInstantTruck").addEventListener("click", spawnInstantTruck);
 document.getElementById("btnNewCar").addEventListener("click", resetToDrawMode);
+document.getElementById("btnSpotPin").addEventListener("click", () => {
+  state.spotPickMode = !state.spotPickMode;
+  document.body.classList.toggle("spot-pick-mode", state.spotPickMode);
+  updateHUD();
+});
+document.getElementById("togAnchor").addEventListener("click", () => {
+  state.anchorOn = !state.anchorOn;
+  if (!state.anchorOn) spotAnchor.reset();
+  else if (state.mode === "truck") {
+    const sp = tableToScreen(truck.x, truck.z, 0);
+    spotAnchor.pinAt(sp.x, sp.y);
+  }
+  updateHUD();
+});
 
 document.getElementById("btnSizeDown").addEventListener("click", () => {
   state.sizeMul = Math.max(0.55, +(state.sizeMul - 0.15).toFixed(2));
@@ -1889,6 +2165,10 @@ function loop(nowMs) {
 
   // Async throttled hand tracking (~30 Hz) so 3D rendering stays locked up to 120 Hz
   processHandTracking(nowMs);
+
+  // Track selected floor spot so subtle phone panning keeps the 3D truck pinned in place
+  spotAnchor.update();
+  applyCameraTransform();
 
   // Real-time tabletop obstacle scan (~10 Hz)
   if (nowMs - state.obsTickTime >= 95) {

@@ -53,6 +53,10 @@
     </div>
 
     <div class="hud-group">
+      <button id="btnSpotPin" type="button" title="Tap a floor spot to pin truck" style="display:none">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/></svg>
+        <span class="btn-lbl-sm">Spot</span>
+      </button>
       <button id="btnPaint" type="button" title="Switch Truck Paint">
         <span id="paintDot" class="paint-dot"></span>
         <span id="paintText">Yellow</span>
@@ -168,6 +172,13 @@
     <div>
       <div class="sec-label">Driving Assists</div>
       <div class="toggle-list">
+        <div class="toggle-row">
+          <div>
+            <div>Floor Spot Anchor Lock</div>
+            <div class="toggle-sub">Tracks the selected floor spot so the truck stays grounded when you pan</div>
+          </div>
+          <button id="togAnchor" class="toggled" type="button">On</button>
+        </div>
         <div class="toggle-row">
           <div>
             <div>Auto AR Road & Detour Lane</div>
