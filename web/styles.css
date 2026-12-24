@@ -157,17 +157,17 @@ body.truck-mode #drawCanvas {
 }
 
 .status-chip {
-  height: 44px;
-  padding: 0 14px;
+  height: 42px;
+  padding: 0 12px;
   border-radius: 999px;
   background: var(--hud);
-  backdrop-filter: blur(18px) saturate(135%);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--hairline);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
 }
 
 #crashFlash {
@@ -248,8 +248,8 @@ body.truck-mode #drawCanvas {
 }
 
 .glass-btn {
-  backdrop-filter: blur(18px) saturate(135%);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.07);
 }
 
@@ -476,81 +476,94 @@ svg.ic {
   pointer-events: auto;
 }
 
-/* ---- Full Video-Game Driving Cockpit ---- */
+/* ---- Full Video-Game Driving Cockpit (Left Steer + Bottom Utility Bar + Right Drive Pod) ---- */
 #rcHud {
   position: fixed;
-  bottom: calc(12px + var(--safe-b));
-  left: calc(12px + var(--safe-l));
-  right: calc(12px + var(--safe-r));
+  inset: 0;
   display: none;
-  flex-direction: column;
-  gap: 8px;
-  z-index: 20;
   pointer-events: none;
+  z-index: 20;
 }
 
-#rcHud.active { display: flex; }
+#rcHud.active { display: block; }
 
+/* Slim pill dock pinned cleanly at the VERY BOTTOM center in landscape,
+   and neatly docked right under the top HUD in portrait (NEVER in the middle of the screen!) */
 .cockpit-top {
+  position: fixed;
+  top: calc(60px + var(--safe-t));
+  left: 50%;
+  transform: translateX(-50%);
   display: flex;
   flex-wrap: nowrap;
   align-items: center;
   justify-content: center;
-  gap: 6px;
+  gap: 5px;
+  max-width: calc(100vw - 24px);
+  padding: 4px;
+  border-radius: 14px;
+  background: var(--hud);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid var(--hairline);
   overflow-x: auto;
   scrollbar-width: none;
   pointer-events: auto;
-  padding: 0 2px;
+  z-index: 22;
 }
 
 .cockpit-top::-webkit-scrollbar { display: none; }
 
 .cockpit-top > button {
-  min-height: 38px;
-  padding: 0 10px;
+  min-width: auto;
+  min-height: 32px;
+  height: 32px;
+  padding: 0 9px;
   font-size: 11px;
-  border-radius: 10px;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.gear-box {
-  display: inline-flex;
-  align-items: center;
-  background: var(--hud);
-  border: 1px solid var(--hairline);
-  border-radius: 10px;
-  overflow: hidden;
-  height: 38px;
-  flex-shrink: 0;
-}
-
-.gear-box button {
-  border: none;
-  border-radius: 0;
+  border-radius: 9px;
+  border-color: transparent;
   background: transparent;
-  min-width: 34px;
-  min-height: 38px;
-  padding: 0;
-  font-size: 15px;
-  font-weight: 700;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-#gearLabel {
-  padding: 0 8px;
-  font-size: 11px;
-  font-weight: 700;
-  white-space: nowrap;
-  border-left: 1px solid var(--hairline);
-  border-right: 1px solid var(--hairline);
+.cockpit-top > button:hover {
+  background: var(--surface);
+}
+
+.cockpit-top > button.toggled {
+  background: rgba(0, 168, 255, 0.16);
+  border-color: rgba(0, 168, 255, 0.48);
+  color: var(--accent);
+}
+
+.cockpit-top > button.horn-pill {
+  color: #f7da84;
+}
+
+.cockpit-top > button.horn-pill.held {
+  background: #f4be2a;
+  color: #161104;
+  border-color: #f4be2a;
 }
 
 .cockpit-main {
+  position: fixed;
+  bottom: calc(14px + var(--safe-b));
+  left: calc(14px + var(--safe-l));
+  right: calc(14px + var(--safe-r));
   display: flex;
   align-items: flex-end;
   justify-content: space-between;
   gap: 8px;
-  width: 100%;
+  pointer-events: none;
+}
+
+/* Portrait mode: push toast slightly below the slim top utility dock so they never overlap */
+body.truck-mode:not(.is-landscape) #advisorWrap {
+  top: calc(106px + var(--safe-t));
 }
 
 .rc-cluster {
@@ -576,8 +589,8 @@ svg.ic {
   padding: 8px;
   border-radius: 20px;
   background: var(--hud);
-  backdrop-filter: blur(18px) saturate(135%);
-  -webkit-backdrop-filter: blur(18px) saturate(135%);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
   border: 1px solid var(--hairline);
   box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
@@ -813,7 +826,7 @@ body.spot-pick-mode #drawCanvas {
   .cockpit-top { justify-content: flex-start; }
 }
 
-/* ---- Auto Landscape Racing Game Layout (Mobile & Wide Short Viewports) ---- */
+/* ---- Auto Landscape Racing Game Layout: Bottom-Center Dock (NEVER floating mid-screen!) ---- */
 body.is-landscape .top-hud {
   top: calc(8px + var(--safe-t));
   left: calc(12px + var(--safe-l));
@@ -842,43 +855,28 @@ body.is-landscape #advisorWrap {
 }
 
 body.is-landscape #coachBar {
-  padding: 6px 12px;
-  font-size: 12px;
+  padding: 5px 12px;
+  font-size: 11px;
 }
 
-body.is-landscape #rcHud {
-  bottom: calc(10px + var(--safe-b));
+body.is-landscape .cockpit-main {
+  bottom: calc(12px + var(--safe-b));
   left: calc(14px + var(--safe-l));
   right: calc(14px + var(--safe-r));
-  gap: 6px;
 }
 
 body.is-landscape .cockpit-top {
-  justify-content: center;
-  position: fixed;
+  top: auto;
   bottom: calc(12px + var(--safe-b));
   left: 50%;
   transform: translateX(-50%);
-  max-width: calc(100vw - 380px);
-  z-index: 22;
+  max-width: calc(100vw - 340px);
 }
 
 body.is-landscape .rc-steer {
-  width: 58px;
-  height: 58px;
-  border-radius: 14px;
-}
-
-body.is-landscape .rc-pedal {
-  min-width: 58px;
+  width: 56px;
   height: 56px;
-  padding: 0 10px;
-  border-radius: 12px;
-}
-
-body.is-landscape .rc-pedal.drive-main {
-  min-width: 72px;
-  height: 62px;
+  border-radius: 14px;
 }
 
 body.is-landscape #drawDock {
@@ -890,16 +888,19 @@ body.is-landscape #drawDock {
 
 @media (max-height: 500px) and (orientation: landscape) {
   .cockpit-top {
-    position: static !important;
-    transform: none !important;
-    max-width: 100% !important;
-    justify-content: center;
-    margin-bottom: 2px;
+    top: auto;
+    bottom: calc(10px + var(--safe-b));
+    left: 50%;
+    transform: translateX(-50%);
+    max-width: calc(100vw - 300px);
+    padding: 3px;
+    gap: 3px;
   }
-  .cockpit-top > button, .gear-box, .gear-box button {
-    min-height: 32px;
-    height: 32px;
-    font-size: 11px;
+  .cockpit-top > button {
+    min-height: 30px;
+    height: 30px;
+    padding: 0 7px;
+    font-size: 10px;
   }
   .rc-steer { width: 50px; height: 50px; }
   .drive-pod { padding: 6px; gap: 4px; }

@@ -138,9 +138,10 @@ const renderer = new THREE.WebGLRenderer({
   antialias: true,
   powerPreference: "high-performance",
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+const isMobileGPU = /Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, isMobileGPU ? 1.5 : 2));
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.shadowMap.type = isMobileGPU ? THREE.PCFShadowMap : THREE.PCFSoftShadowMap;
 renderer.outputColorSpace = THREE.SRGBColorSpace;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
 renderer.toneMappingExposure = 1.08;
@@ -226,7 +227,8 @@ scene.add(hemi);
 const keyLight = new THREE.DirectionalLight(0xfff4e4, 2.2);
 keyLight.position.set(-12, 24, 14);
 keyLight.castShadow = true;
-keyLight.shadow.mapSize.set(1024, 1024);
+const shSize = isMobileGPU ? 512 : 1024;
+keyLight.shadow.mapSize.set(shSize, shSize);
 keyLight.shadow.camera.near = 2;
 keyLight.shadow.camera.far = 70;
 const sd = 20;
