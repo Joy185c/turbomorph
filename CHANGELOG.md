@@ -1,5 +1,16 @@
 # Changelog
 
+## [1.6.0] - 2026-12-25
+
+### Added
+- **Decoupled 4-Wheel Independent Off-Road Physics Engine (`web/crawler_physics.js`, `turbo-ar-v16`):**
+  - Independent `FL`/`FR`/`RL`/`RR` ground contact sampling, spring-damper compression/rebound forces, anti-roll sway bar, traction scaling by grounded wheels, and per-wheel visual offset/spin.
+  - Physically driven **sequential stair climbing** (front axle contacts & climbs Step 1 → natural nose-up pitch → rear axle climbs → stabilizes flat on top landing) verified by standalone unit tests.
+  - **Obstacle Traversal Intelligence (`classifyObstacle`):** Classifies obstacles into `climb_over`, `slow_down`, `drive_around` (left/right), `stop`, or `reverse` against real wheel clearance limits.
+  - **Impact Collision & Optional Visual Damage:** Speed/direction recoil, pitch shock, rear wheel lift, chassis vibration, cumulative `damage` (scuff darkening & headlight flicker past `55%`), and sparks.
+  - **Optional `Test Stairs & Rocks` Toggle (`#togTerrain`, Off by default):** Spawns matching 3D 4-step staircase, uneven rock bumps, and tall impassable wall right in front of the truck on demand while preserving the pure real-camera floor by default.
+  - **5 Standalone Unit Tests (`tests/test_crawler_physics.mjs`):** All 5/5 passed (independent wheel articulation, sequential stair climb, traversal AI, wall collision/damage, rollover/recovery).
+
 ## [1.4.0] - 2026-12-25
 
 ### Added

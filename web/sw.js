@@ -1,10 +1,11 @@
-const CACHE_NAME = "turbo-ar-v15";
+const CACHE_NAME = "turbo-ar-v16";
 const STATIC_ASSETS = [
   "./",
   "./index.html",
-  "./styles.css?v=15",
-  "./app.js?v=15",
+  "./styles.css?v=16",
+  "./app.js?v=16",
   "./physics_fx.js",
+  "./crawler_physics.js",
   "./manifest.json",
   "./icon.svg",
   "./assets/monster_truck.glb",

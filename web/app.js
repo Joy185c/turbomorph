@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
 import { SkidMarkPool } from "./physics_fx.js";
+import { CrawlerPhysics, TerrainField, classifyObstacle } from "./crawler_physics.js";
 
 // =========================================================================
 // DOM References
@@ -46,6 +47,7 @@ const state = {
   obsOn: false,
   voiceOn: false,
   handOn: false,
+  terrainOn: false,      // Optional 3D test stairs, rocks & wall (Off by default for pure real floor AR)
   handStatus: "Off",
   cruiseOn: false,
   speedLevel: 2,         // 1..4
@@ -262,6 +264,34 @@ shadowPlane.visible = false;
 scene.add(shadowPlane);
 scene.add(keyLight.target);
 const skidMarks = new SkidMarkPool(scene, 160);
+
+// Decoupled 4-wheel off-road physics solver + optional 3D test terrain
+const crawlerSim = new CrawlerPhysics();
+const terrainField = new TerrainField();
+const terrainGroup = new THREE.Group();
+scene.add(terrainGroup);
+const terrainMats = {
+  step: new THREE.MeshStandardMaterial({ color: 0x5c6470, roughness: 0.72, metalness: 0.12 }),
+  rock: new THREE.MeshStandardMaterial({ color: 0x6e6a62, roughness: 0.88, metalness: 0.05 }),
+  wall: new THREE.MeshStandardMaterial({ color: 0xb93838, roughness: 0.52, metalness: 0.18 }),
+};
+function rebuildTerrainCourse(originX, originZ, heading, scale) {
+  while (terrainGroup.children.length > 0) terrainGroup.remove(terrainGroup.children[0]);
+  terrainField.clear();
+  if (!state.terrainOn) return;
+  terrainField.buildTestCourse(originX, originZ, heading, scale);
+  for (const b of terrainField.boxes) {
+    const mesh = new THREE.Mesh(
+      new THREE.BoxGeometry(b.hx * 2, b.h, b.hz * 2),
+      terrainMats[b.kind] || terrainMats.step
+    );
+    mesh.position.set(b.x, b.h * 0.5, b.z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    terrainGroup.add(mesh);
+  }
+}
+let lastTraversal = { action: "clear", side: null, label: "" };
 
 // Soft ambient-occlusion contact shadow blob under truck chassis
 function makeContactShadowTexture() {
@@ -840,6 +870,7 @@ new GLTFLoader().load(
       if (w) {
         // Wrap front wheels inside a steerPivot so tires visually steer left/right like a real car
         let steerPivot = null;
+        const baseY = w.position.y;
         if (id.startsWith("F") && w.parent) {
           steerPivot = new THREE.Group();
           steerPivot.name = "steer_" + id;
@@ -848,7 +879,7 @@ new GLTFLoader().load(
           steerPivot.add(w);
           w.position.set(0, 0, 0);
         }
-        truckParts.wheels.push({ id, node: w, steerPivot });
+        truckParts.wheels.push({ id, node: w, steerPivot, baseY });
       }
       if (sp) truckParts.springs.push(sp);
     }
@@ -984,8 +1015,7 @@ const truck = {
     this.driftFactor = 0;
     this.isDrifting = false;
     this.slipIntensity = 0;
-    // CoM weight transfer & physics-driven rollover state
-    this.rollAngle = 0;       // radians (0 = upright, +/- ~1.57 = on side, +/- PI = roof)
+    this.rollAngle = 0;
     this.rollVel = 0;
     this.isRolledOver = false;
     this.rollCooldown = 0;
@@ -993,10 +1023,13 @@ const truck = {
     this.wheelAngles = [0, 0, 0, 0];
     this.springs.forEach((s) => { s.pos = 0; s.vel = 0; });
     state.lastSkidDist = 0;
+    crawlerSim.reset(x, z, heading, scale);
+    rebuildTerrainCourse(x, z, heading, scale);
   },
 
   recover() {
     if (!this.isRolledOver && Math.abs(this.rollAngle) < 0.25) return;
+    crawlerSim.recover();
     this.isRolledOver = false;
     this.rollAngle = 0;
     this.rollVel = 0;
@@ -1031,176 +1064,88 @@ const truck = {
     this.targetSpeed = 0;
   },
   step(dt, coasting = false, handbrake = false) {
-    if (this.rollCooldown > 0) this.rollCooldown = Math.max(0, this.rollCooldown - dt);
-
-    // Pause runaway motion gracefully if camera optical tracking is temporarily lost
+    // Delegate ALL 4-wheel contact, suspension, stair climbing, collisions & rollover
+    // to the decoupled CrawlerPhysics engine!
     const trackingDamp = (state.anchorOn && state.camActive && state.trackStatus === "lost") ? 0.35 : 1.0;
+    crawlerSim.targetSpeed = this.targetSpeed;
+    crawlerSim.steerTarget = this.steerTarget;
+    crawlerSim.scale = this.scale;
+    const events = crawlerSim.step(dt, terrainField, { coasting, handbrake, trackingDamp });
 
-    // 1. Longitudinal drive force / torque curve / braking
-    const f0 = this.forwardVec();
-    const r0 = this.rightVec();
-    let vFwd = this.vx * f0.x + this.vz * f0.z;
-    let vLat = this.vx * r0.x + this.vz * r0.z;
-    const prevSpeed = vFwd;
+    // Mirror solver state back to truck handle used by coins/camera/HUD
+    this.x = crawlerSim.x;
+    this.y = crawlerSim.y;
+    this.z = crawlerSim.z;
+    this.vx = crawlerSim.vx;
+    this.vz = crawlerSim.vz;
+    this.heading = crawlerSim.heading;
+    this.yawRate = crawlerSim.yawRate;
+    this.speed = crawlerSim.speed;
+    this.steerSmooth = crawlerSim.steerSmooth;
+    this.accelNow = crawlerSim.accelNow;
+    this.distance = crawlerSim.distance;
+    this.isDrifting = crawlerSim.isDrifting;
+    this.slipIntensity = crawlerSim.slipIntensity;
+    this.rollAngle = crawlerSim.roll;
+    this.rollVel = crawlerSim.rollVel;
+    this.isRolledOver = crawlerSim.isRolledOver;
+    this.damage = crawlerSim.damage;
 
-    if (this.isRolledOver) {
-      // Physically slide & scrape on roof/side until friction brings vehicle to rest
-      const slideDrag = 6.2;
-      const mag = Math.hypot(this.vx, this.vz);
-      if (mag > slideDrag * dt) {
-        this.vx -= (this.vx / mag) * slideDrag * dt;
-        this.vz -= (this.vz / mag) * slideDrag * dt;
-      } else {
-        this.vx = 0; this.vz = 0;
-      }
-      this.yawRate *= Math.max(0, 1 - dt * 4.5);
-      this.rollVel += (Math.sign(this.rollAngle || 1) * Math.PI * 0.52 - this.rollAngle) * dt * 10;
-      this.rollVel *= Math.max(0, 1 - dt * 5.2);
-      this.rollAngle += this.rollVel * dt;
-      this.x += this.vx * dt;
-      this.z += this.vz * dt;
-      this.speed = this.vx * f0.x + this.vz * f0.z;
-      this.slipIntensity = Math.min(1, mag / 10);
-      if (mag > 1.2 && Math.random() < 0.7) {
-        const sp = tableToScreen(this.x, this.z, 0.5 * this.scale);
-        sketch.emitSparks([{ x: sp.x, y: sp.y }], 3);
-        emitDust(this.x, this.z, -this.vx * 0.12, -this.vz * 0.12, this.scale * 1.15);
-      }
-      return;
+    for (let i = 0; i < 4; i++) {
+      this.wheelAngles[i] = crawlerSim.wheels[i].spinAngle;
+      this.springs[i].pos = crawlerSim.wheels[i].visualOffsetY;
     }
 
-    if (coasting && !handbrake) {
-      const drag = 3.0 + Math.abs(vFwd) * 0.36;
-      if (Math.abs(vFwd) <= drag * dt) vFwd = 0;
-      else vFwd -= Math.sign(vFwd) * drag * dt;
+    // Handle real physics events (wall impact, landing shock, rollover)
+    for (const ev of events) {
+      if (ev.type === "impact") {
+        state.shakeAmt = Math.max(state.shakeAmt, Math.min(1.0, ev.force / 12));
+        const f = this.forwardVec();
+        const sp = tableToScreen(this.x + f.x * 2.2 * this.scale, this.z + f.z * 2.2 * this.scale, this.y + 0.5 * this.scale);
+        sketch.emitSparks([{ x: sp.x, y: sp.y }], Math.min(28, Math.round(ev.force * 2.4)));
+        triggerCrash(ev.force > 6 ? "Hard impact!" : "Wall bump!");
+      } else if (ev.type === "land" && ev.force > 3.0) {
+        soundEngine.playCrash();
+        state.shakeAmt = Math.max(state.shakeAmt, Math.min(0.65, ev.force / 16));
+      } else if (ev.type === "rollover") {
+        soundEngine.playRollover();
+        state.shakeAmt = 1.15;
+        if (navigator.vibrate) try { navigator.vibrate([50, 30, 80]); } catch (_e) {}
+        const flash = document.getElementById("crashFlash");
+        if (flash) {
+          flash.classList.add("active");
+          setTimeout(() => flash.classList.remove("active"), 260);
+        }
+        const sp = tableToScreen(this.x, this.z, this.y + 1.0 * this.scale);
+        sketch.emitSparks([{ x: sp.x, y: sp.y }], 36);
+        state.coachAutoHideAt = performance.now() + 8000;
+        coachText.textContent = "Rollover! Tap Flip Car";
+        coachBar.className = "warn";
+        updateHUD();
+      }
+    }
+
+    // Run obstacle traversal intelligence when terrain proxies are enabled
+    if (state.terrainOn && terrainField.boxes.length > 0) {
+      lastTraversal = classifyObstacle(terrainField, this.x, this.z, this.heading, this.scale);
     } else {
-      const desired = this.targetSpeed * trackingDamp;
-      const braking = handbrake || desired === 0 || vFwd * desired < 0;
-      const topRef = Math.max(this.maxSpeed * (GEAR_MULT[state.speedLevel] || 1), 1);
-      const speedFrac = Math.min(1, Math.abs(vFwd) / topRef);
-      const torque = braking ? 1.0 : (1.30 - 0.50 * speedFrac);
-      const rate = (braking ? this.brake : this.accel) * torque;
-      if (vFwd < desired) vFwd = Math.min(desired, vFwd + rate * dt);
-      else if (vFwd > desired) vFwd = Math.max(desired, vFwd - rate * dt);
-    }
-    this.accelNow = (vFwd - prevSpeed) / Math.max(dt, 1e-4);
-
-    // 2. Steering ramp & real slip-angle tire grip curve
-    const sRate = Math.abs(this.steerTarget) > Math.abs(this.steerSmooth) ? 13.0 : 15.0;
-    const diff = this.steerTarget - this.steerSmooth;
-    const stepS = sRate * dt;
-    this.steerSmooth = Math.abs(diff) <= stepS ? this.steerTarget : this.steerSmooth + Math.sign(diff) * stepS;
-
-    const speedNorm = Math.min(1, Math.abs(vFwd) / 16);
-    const drifting = handbrake && Math.abs(vFwd) > 2.0 && Math.abs(this.steerSmooth) > 0.2;
-    this.isDrifting = drifting;
-    this.driftFactor += ((drifting ? 1 : 0) - this.driftFactor) * Math.min(1, dt * 8);
-
-    const maxSteerDeg = (drifting ? 46 : 40) * (1 - 0.12 * speedNorm);
-    const wheelbase = Math.max(2.0, WHEELBASE_UNITS * this.scale * 0.80);
-    const steerAng = (maxSteerDeg * Math.PI / 180) * this.steerSmooth;
-
-    let targetYaw = 0;
-    if (Math.abs(vFwd) > 0.12) {
-      const turnMult = drifting ? 1.88 : 1.38;
-      targetYaw = (vFwd / wheelbase) * Math.tan(steerAng) * turnMult;
-    } else if (Math.abs(this.steerSmooth) > 0.18) {
-      targetYaw = this.steerSmooth * 2.85;
-    }
-    this.yawRate += (targetYaw - this.yawRate) * Math.min(1, dt * (drifting ? 6.5 : 10.5));
-    this.heading += this.yawRate * dt;
-
-    // Real tire lateral grip: handbrake or excessive speed breaks lateral traction -> oversteer slide!
-    const peakLatGrip = drifting ? 2.4 : (Math.abs(vFwd) > 15.0 ? 6.2 : 9.4);
-    const desiredVLat = -this.steerSmooth * Math.abs(vFwd) * (drifting ? 0.36 : 0.08);
-    const latCorrection = Math.max(-peakLatGrip * dt, Math.min(peakLatGrip * dt, desiredVLat - vLat));
-    vLat += latCorrection;
-    if (!drifting) vLat *= Math.max(0, 1 - dt * 5.0);
-
-    // Real-time tire slip intensity drives skid marks, smoke & tire squeal SFX
-    const hardBrakeSlip = (handbrake && Math.abs(vFwd) > 2.6) ? Math.min(1, Math.abs(vFwd) / 11) : 0;
-    const latSlip = Math.max(0, (Math.abs(vLat) - 1.1) / 4.2);
-    this.slipIntensity = Math.min(1, Math.max(hardBrakeSlip, drifting ? 0.85 : 0, latSlip));
-
-    // Recompose world-space velocity
-    const f = this.forwardVec();
-    const r = this.rightVec();
-    this.vx = f.x * vFwd + r.x * vLat;
-    this.vz = f.z * vFwd + r.z * vLat;
-    this.speed = vFwd;
-
-    // 3. Physics-driven CoM weight transfer & Rollover tipping torque!
-    // Tire-saturated lateral acceleration: G1/G2 rock-solid with body lean; G3/G4 quick swerve lifts
-    // inside tires (~43°); sustained excessive-speed full-lock turns physically tip past 60°!
-    const maxTireLat = drifting ? 45 : 75;
-    const aLat = Math.max(-maxTireLat, Math.min(maxTireLat, vFwd * this.yawRate));
-    const ssf = 52.0;
-    const speedFactor = Math.max(0, Math.min(1.5, (Math.abs(vFwd) - 13.5) / 6.0));
-    const tipTorque = Math.sign(aLat) * Math.max(0, Math.abs(aLat) - ssf) * 0.42 * speedFactor;
-    const restoring = -14.5 * Math.sin(this.rollAngle) - 4.0 * this.rollVel;
-    this.rollVel += (restoring + (this.rollCooldown <= 0 ? tipTorque : 0) + aLat * 0.055) * dt;
-    this.rollAngle += this.rollVel * dt;
-
-    if (this.rollCooldown <= 0 && Math.abs(this.rollAngle) >= 1.05 && Math.abs(vFwd) > 14.0) {
-      // Genuine physics rollover triggered by speed + turning lateral acceleration!
-      this.isRolledOver = true;
-      soundEngine.playRollover();
-      state.shakeAmt = 1.15;
-      if (navigator.vibrate) try { navigator.vibrate([50, 30, 80]); } catch (_e) {}
-      const flash = document.getElementById("crashFlash");
-      if (flash) {
-        flash.classList.add("active");
-        setTimeout(() => flash.classList.remove("active"), 260);
-      }
-      const sp = tableToScreen(this.x, this.z, 1.0 * this.scale);
-      sketch.emitSparks([{ x: sp.x, y: sp.y }], 36);
-      state.coachAutoHideAt = performance.now() + 8000;
-      coachText.textContent = "Rollover! Tap Flip Car";
-      coachBar.className = "warn";
-      updateHUD();
-      return;
+      lastTraversal = { action: "clear", side: null, label: "" };
     }
 
-    // 4. Room-to-Room smooth continuous coordinates (gentle camera follow near viewport edges)
-    const nx = this.x + this.vx * dt;
-    const nz = this.z + this.vz * dt;
-    this.distance += Math.hypot(nx - this.x, nz - this.z);
-    this.x = nx;
-    this.z = nz;
-
-    // Comfort region: smoothly glide virtual camera offset if driving toward edges (no harsh teleport box!)
-    const proj = tableToScreen(this.x, this.z, 0);
+    // Smooth room-to-room camera follow when approaching viewport margins
+    const proj = tableToScreen(this.x, this.z, this.y);
     const marginX = window.innerWidth * 0.16;
     const marginY = window.innerHeight * 0.16;
     if (proj.x < marginX || proj.x > window.innerWidth - marginX || proj.y < marginY || proj.y > window.innerHeight - marginY) {
       const followRate = Math.min(1, dt * 3.4);
       camAnchorOffset.x += (this.x - camAnchorOffset.x) * followRate;
       camAnchorOffset.z += (this.z + 2.0 - camAnchorOffset.z) * followRate;
-      state.roomOffset.x = Math.round(camAnchorOffset.x * 10) / 10;
-      state.roomOffset.z = Math.round(camAnchorOffset.z * 10) / 10;
     }
 
-    // 5. Distance-locked 4-wheel spin
-    const radiusWorld = WHEEL_RADIUS_UNITS * this.scale;
-    const dAng = (this.speed * dt) / Math.max(radiusWorld, 0.1);
-    for (let i = 0; i < 4; i++) this.wheelAngles[i] += dAng;
-
-    // 6. Active 4-corner spring-damper suspension (bumps + squat/dive + CoM roll)
-    const speedRatio = Math.abs(this.speed) / Math.max(this.maxSpeed, 1);
-    for (let i = 0; i < 4; i++) {
-      const ph = this.distance * 0.9 + i * 1.7;
-      const bump = 0.85 * Math.sin(ph * 2.3) + 0.45 * Math.sin(ph * 5.1 + i);
-      this.springs[i].step(dt, 4.8 * bump * speedRatio);
-    }
-    const pitchPush = Math.max(-1, Math.min(1, this.accelNow / 14)) * 0.032;
-    const rollPush = Math.max(-1, Math.min(1, aLat / 14)) * 0.044;
-    this.springs[0].pos += (pitchPush - rollPush) * dt * 5;
-    this.springs[1].pos += (pitchPush + rollPush) * dt * 5;
-    this.springs[2].pos += (-pitchPush - rollPush) * dt * 5;
-    this.springs[3].pos += (-pitchPush + rollPush) * dt * 5;
-
-    // 7. Persistent tire skid marks driven by real slipIntensity!
-    if (this.slipIntensity > 0.32 && this.distance - state.lastSkidDist >= 0.42) {
+    // Real slip-driven tire skid marks & smoke
+    const f = this.forwardVec();
+    const r = this.rightVec();
+    if (!this.isRolledOver && this.slipIntensity > 0.32 && this.distance - state.lastSkidDist >= 0.42) {
       state.lastSkidDist = this.distance;
       const s = this.scale;
       for (const sx of [-1, 1]) {
@@ -1213,17 +1158,15 @@ const truck = {
         );
       }
     }
-
-    // 8. Rear tire smoke proportional to real slipIntensity
-    const smokeProb = this.slipIntensity > 0.25 ? 0.9 : Math.min(0.55, speedRatio * dt * 24);
+    const smokeProb = this.isRolledOver ? 0.65 : (this.slipIntensity > 0.25 ? 0.9 : Math.min(0.55, (Math.abs(this.speed) / 14) * dt * 24));
     if (Math.abs(this.speed) > 1.4 && Math.random() < smokeProb) {
       const s = this.scale;
       for (const sx of [-1, 1]) {
         emitDust(
           this.x - f.x * 1.6 * s + r.x * sx * 1.55 * s,
           this.z - f.z * 1.6 * s + r.z * sx * 1.55 * s,
-          -f.x * this.speed * 0.16 - r.x * vLat * 0.25,
-          -f.z * this.speed * 0.16 - r.z * vLat * 0.25,
+          -f.x * this.speed * 0.16,
+          -f.z * this.speed * 0.16,
           this.slipIntensity > 0.4 ? s * 1.25 : s
         );
       }
@@ -1234,50 +1177,58 @@ const truck = {
 function syncTruckMesh(alpha = 1, extraScale = 1) {
   if (!truckRoot) return;
   const s = truck.scale * extraScale;
-  // Lift slightly when rolled onto its side so roof/wheels stay cleanly above floor Y=0
-  const rollLift = Math.abs(Math.sin(truck.rollAngle || 0)) * 0.92 * s;
-  truckRoot.position.set(truck.x, rollLift, truck.z);
-  truckRoot.rotation.set(0, truck.heading, truck.rollAngle || 0);
+  const vib = crawlerSim.vibration * 0.08 * s;
+  const vibY = vib > 0.002 ? (Math.random() - 0.5) * vib : 0;
+  // Lift slightly when rolled onto its side so roof/wheels stay cleanly above terrain
+  const rollLift = Math.abs(Math.sin(crawlerSim.roll || 0)) * 0.92 * s;
+  truckRoot.position.set(crawlerSim.x, crawlerSim.y + rollLift + vibY, crawlerSim.z);
+  truckRoot.rotation.set(crawlerSim.pitch || 0, crawlerSim.heading, crawlerSim.roll || 0, "YXZ");
   truckRoot.scale.setScalar(s);
 
-  if (truckParts.bodyGroup) {
-    const sp = truck.springs;
-    const bob = (sp[0].pos + sp[1].pos + sp[2].pos + sp[3].pos) / 4;
-    const front = (sp[0].pos + sp[1].pos) / 2;
-    const rear = (sp[2].pos + sp[3].pos) / 2;
-    const left = (sp[0].pos + sp[2].pos) / 2;
-    const right = (sp[1].pos + sp[3].pos) / 2;
-    truckParts.bodyGroup.position.y = bob;
-    truckParts.bodyGroup.rotation.x = Math.atan2(front - rear, WHEELBASE_UNITS);
-    truckParts.bodyGroup.rotation.z = Math.atan2(left - right, WHEELBASE_UNITS);
-  }
+  // Move each wheel INDEPENDENTLY to match its own suspension compression & ground contact!
   for (let i = 0; i < truckParts.wheels.length; i++) {
     const w = truckParts.wheels[i];
-    if (w.steerPivot) {
-      w.steerPivot.rotation.y = (28 * Math.PI / 180) * truck.steerSmooth;
+    const cw = crawlerSim.wheels[i];
+    if (cw) {
+      const targetLocalY = (w.baseY || 0.95) + cw.visualOffsetY;
+      if (w.steerPivot) {
+        w.steerPivot.position.y = targetLocalY;
+        w.steerPivot.rotation.y = (28 * Math.PI / 180) * crawlerSim.steerSmooth;
+      } else {
+        w.node.position.y = targetLocalY;
+      }
     }
-    // Left wheels are mirrored 180 deg around Y, so spin around local X reverses
     const sign = w.id[1] === "L" ? 1 : -1;
-    w.node.rotation.x = sign * truck.wheelAngles[i];
+    w.node.rotation.x = sign * (cw ? cw.spinAngle : truck.wheelAngles[i]);
   }
   for (let i = 0; i < truckParts.springs.length; i++) {
-    truckParts.springs[i].scale.y = Math.max(0.55, Math.min(1.5, 1 + truck.springs[i].pos * 1.2));
+    const cw = crawlerSim.wheels[i];
+    truckParts.springs[i].scale.y = Math.max(0.45, Math.min(1.6, 1 - (cw ? cw.compression * 0.9 : 0)));
   }
 
-  // Reactive crimson brake lights glow brightly when holding BRAKE or reversing
-  const brakingNow = state.driveKeys.brake || state.driveKeys.reverse || truck.speed < -0.2;
+  // Optional visual damage response: subtle chassis darkening/scuff & headlight flicker after heavy impacts
+  if (truckParts.bodyMesh && truckParts.bodyMesh.material) {
+    const d = crawlerSim.damage || 0;
+    const tint = 1 - d * 0.34;
+    truckParts.bodyMesh.material.color.setRGB(tint, tint, tint);
+  }
+  if (state.lightsOn && crawlerSim.damage > 0.55) {
+    const flicker = Math.random() > 0.08;
+    for (const sp of truckParts.glows) sp.visible = flicker;
+  }
+
+  const brakingNow = state.driveKeys.brake || state.driveKeys.reverse || crawlerSim.speed < -0.2;
   for (const bg of truckParts.brakeGlows) {
     bg.material.opacity = brakingNow ? 0.95 : 0.14;
   }
 
-  contactBlob.position.set(truck.x, 0.015, truck.z);
-  contactBlob.rotation.set(-Math.PI / 2, 0, truck.heading);
+  contactBlob.position.set(crawlerSim.x, crawlerSim.y + 0.015, crawlerSim.z);
+  contactBlob.rotation.set(-Math.PI / 2, 0, crawlerSim.heading);
   contactBlob.scale.set(s, s, 1);
 
-  // Follow real floor shadows & directional sunlight continuously across rooms!
-  shadowPlane.position.set(truck.x, 0, truck.z);
-  keyLight.position.set(truck.x - 12, 24, truck.z + 14);
-  keyLight.target.position.set(truck.x, 0, truck.z);
+  shadowPlane.position.set(crawlerSim.x, 0, crawlerSim.z);
+  keyLight.position.set(crawlerSim.x - 12, 24, crawlerSim.z + 14);
+  keyLight.target.position.set(crawlerSim.x, crawlerSim.y, crawlerSim.z);
 }
 
 // =========================================================================
@@ -1545,6 +1496,8 @@ function resetToDrawMode() {
   document.body.classList.remove("spot-pick-mode");
   spotAnchor.reset();
   skidMarks.clear();
+  terrainField.clear();
+  while (terrainGroup.children.length > 0) terrainGroup.remove(terrainGroup.children[0]);
   coins.clear();
   soundEngine.setHorn(false);
   soundEngine.updateEngine(0, false, false, false);
@@ -2645,6 +2598,7 @@ function syncToggleButtons() {
   setT("togRoad", state.roadOn);
   setT("togObstacle", state.obsOn);
   setT("togVoice", state.voiceOn);
+  setT("togTerrain", state.terrainOn);
   setT("togHand", state.handOn);
   document.getElementById("btnSpotPin").classList.toggle("toggled", state.spotPickMode);
   document.getElementById("btnRoadQuick").classList.toggle("toggled", state.roadOn);
@@ -2687,6 +2641,11 @@ function updateHUD() {
       coachBar.className = "warn";
       btnSmartEvade.classList.remove("show");
       coachText.textContent = "Steady phone — re-locking";
+    } else if (state.terrainOn && lastTraversal.action !== "clear") {
+      statusDot.className = lastTraversal.traversable ? "brand-dot" : "brand-dot warn";
+      coachBar.className = lastTraversal.traversable ? "" : "warn";
+      btnSmartEvade.classList.remove("show");
+      coachText.textContent = lastTraversal.label;
     } else if (state.obsOn && obstacle.blocked && nowMs < state.obsToastUntil) {
       statusDot.className = "brand-dot warn";
       coachBar.className = "warn";
@@ -2844,6 +2803,16 @@ sheetBackdrop.addEventListener("click", () => setSheet(false));
 document.getElementById("togRoad").addEventListener("click", () => { state.roadOn = !state.roadOn; updateHUD(); });
 document.getElementById("togObstacle").addEventListener("click", () => { state.obsOn = !state.obsOn; if (!state.obsOn) obstacle.reset(); updateHUD(); });
 document.getElementById("togVoice").addEventListener("click", () => { state.voiceOn = !state.voiceOn; updateHUD(); });
+document.getElementById("togTerrain").addEventListener("click", () => {
+  state.terrainOn = !state.terrainOn;
+  if (state.mode === "truck" || state.mode === "transform") {
+    rebuildTerrainCourse(truck.x, truck.z, truck.heading, truck.scale);
+  } else {
+    while (terrainGroup.children.length > 0) terrainGroup.remove(terrainGroup.children[0]);
+    terrainField.clear();
+  }
+  updateHUD();
+});
 document.getElementById("togHand").addEventListener("click", () => toggleHandTracking());
 
 // Ultra-reliable Multi-Touch Pointer Events for Steering & Right Drive Pod
