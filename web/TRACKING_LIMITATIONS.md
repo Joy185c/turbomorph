@@ -1,27 +1,20 @@
-# TURBOMORPH Web AR — Tracking Limitations
+# ROOM RACER / TURBO AR — Web AR Architecture & Tracking Limitations
 
-This browser application runs entirely client-side using a **standard monocular RGB webcam** (`getUserMedia`). It does not require a native app install, LiDAR sensor, ARCore, or ARKit. Because of this hardware/browser boundary, keep the following technical limitations in mind:
+This browser application runs client-side on a **standard monocular RGB smartphone camera** (`getUserMedia`) so it works across Android & iPhone with zero native app install or paid APIs.
 
-## 1. No Native 6DoF SLAM or Physical Depth Map
-- Mobile browsers do not expose full metric 6DoF visual-inertial odometry (VIO) or hardware depth buffers to standard WebGL/JavaScript pages without experimental WebXR device support.
-- The vehicle's **permanent world position** `(x, y, z, heading)` lives in a consistent 3D ground-plane coordinate system (`Y = 0`) independent of screen pixels, driven by the **Dynamic Follow Camera** (`FollowCameraController`) and **Dynamic 3D Road** (`DynamicWorldRoad`).
+## What Works Today in Browser (`turbo-ar-v14`)
+- **Floor Contact & Lighting:** `Y = 0` raycast placement, FOV matched to smartphone lenses (`~58°` portrait / `46°` landscape), dynamic shadow plane + directional light tracking beneath the vehicle, soft AO contact shadow.
+- **Stabilization & Tracking Confidence:** 160×90 optical floor patch anchor (`spotAnchor`) with texture variance gate (`tStd > 9`), confidence state (`locked` / `degraded` / `lost`), speed damping during temporary loss (prevents teleport/slide), and auto re-seed when settled across a doorway.
+- **Continuous Room Coordinates:** Vehicle uses world `(x, z)` velocity without hard box walls, smoothly shifting the virtual view near viewport margins while preserving the projected AR `ROAD` guide ribbon and `Spot` room re-anchoring.
+- **Physics-Driven Vehicle Dynamics:** Longitudinal/lateral velocity decomposition, slip-angle tire grip curve, high-speed oversteer slides, CoM lateral load transfer (`aLat = vFwd * yawRate`), **physics-driven rollover** past `±60°`, roof-slide sparks/scrape SFX, and one-tap **`Flip Car`** / `F` recovery.
+- **Physics Visuals & Audio:** Pooled dark tire **skid marks** (`physics_fx.js`) stamped strictly from real `slipIntensity`, dynamic tire smoke, modulated tire squeal, engine RPM synth, rollover scrape, recovery thud, and crash recoil SFX.
 
-## 2. Monocular Floor Anchor Scope (`SpatialAnchorTracker`)
-- The optional floor anchor tracks a 160×90 grayscale template patch from the live camera feed to stabilize subtle camera panning.
-- **Flat / untextured surfaces** (solid white tiles, bare glossy tables) have low texture variance (`tStd <= 9`), so the tracker intentionally gates off updates instead of drifting randomly.
-- **Fast whip-pans, motion blur, or occlusion** cause temporary tracking loss. During loss, the tracker preserves the last reliable world transform and smoothly decays the anchor offset to prevent teleportation.
-- On recovery, camera offsets interpolate smoothly back (`reconcileRate`) rather than snapping.
+## Hardware & Browser Limitations (Honest Scope)
+1. **No Native 6DoF Room-Scale SLAM / Multi-Room Stitching:** A plain browser `getUserMedia` camera has no ARCore/ARKit visual-inertial odometry (VIO). Moving physically between two rooms across a doorway can lose the 2D optical patch anchor; the app recovers gracefully via confidence damping and auto re-seed / `Spot` tap, rather than building a metric 3D house map.
+2. **No Physical 3D Furniture Collision Mesh:** Sofas, tables, chairs, cupboards, and walls cannot be accurately reconstructed in 3D from a single RGB video stream. Optional **Obstacle Alert** uses color/variance difference against the floor baseline and applies directional recoil when enabled (**Off** by default to avoid false triggers on patterned tiles).
+3. **No True Depth-Based Occlusion:** Without a hardware depth buffer (LiDAR / ARCore Depth API), a real sofa cannot automatically hide the 3D truck driving behind it on a standard browser feed.
 
-## 3. Refresh Rate vs. Camera Sensor Rate
-- The WebGL render and physics loop runs at your display's native `requestAnimationFrame` rate (up to **120 Hz / 144 Hz** on supported screens).
-- Most phone camera sensors capture video at **30–60 FPS**, and optional MediaPipe hand tracking runs asynchronously at ~30 Hz to keep the 3D scene fluid.
-
-## 4. Physical Occlusion & Collisions
-- Real-world objects (like a coffee mug or a hand passing directly in front of the car) are not depth-occluded behind the 3D mesh on a single RGB webcam feed, and room furniture has no 3D collision mesh.
-- **Virtual 3D world props** (Jump Ramps, Boost Pads, and knockable Traffic Cones) **do** have real-time slope/height physics, impulse knockback, gravity bounce, and tire skid marks on the `Y = 0` plane.
-- Optional **Obstacle Alert** uses color/variance difference against the floor baseline and is kept **off by default** so it never interrupts normal driving.
-
-## Best Results
-- Use a textured countertop, wooden desk, or patterned floor under even indoor lighting.
-- Tap the **Pin Floor Spot** button if you want to relocate the car to a fresh spot in view.
-- Hold the phone steady for the best optical anchor lock, or play in **Landscape** mode for the widest open-world racing view.
+## Upgrade Path for Full Native Room-to-Room AR
+To achieve true multi-room SLAM persistence, 3D sofa/wall mesh collision, and pixel-accurate behind-furniture occlusion, port the scene/physics logic to a native AR stack:
+- **WebXR (`immersive-ar` + `hit-test` + `depth-sensing`)** for supported Android Chrome devices, or
+- **Unity + AR Foundation (ARCore / ARKit)** with LiDAR Scene Mesh / Depth Occlusion.

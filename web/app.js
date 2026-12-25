@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { GLTFLoader } from "three/addons/loaders/GLTFLoader.js";
+import { SkidMarkPool } from "./physics_fx.js";
 
 // =========================================================================
 // DOM References
@@ -61,6 +62,10 @@ const state = {
   bestScore: Number(localStorage.getItem("turbo_best_score") || 0),
   shakeAmt: 0,           // subtle camera shake on crash/impact
   lastCrashAt: 0,
+  lastSkidDist: 0,
+  trackStatus: "demo",   // "locked" | "degraded" | "lost" | "demo"
+  trackConfidence: 0,
+  roomOffset: { x: 0, z: 0 }, // Persistent room-to-room world frame offset
   fpsSmooth: 60,
   lastFrameTime: performance.now(),
   obsTickTime: 0,
@@ -255,6 +260,8 @@ shadowPlane.position.y = 0.0;
 shadowPlane.receiveShadow = true;
 shadowPlane.visible = false;
 scene.add(shadowPlane);
+scene.add(keyLight.target);
+const skidMarks = new SkidMarkPool(scene, 160);
 
 // Soft ambient-occlusion contact shadow blob under truck chassis
 function makeContactShadowTexture() {
@@ -519,7 +526,7 @@ const soundEngine = {
     this.driftGain = dg;
   },
 
-  updateEngine(speed, drifting, boosting, active) {
+  updateEngine(speed, slipIntensity, boosting, active) {
     if (!this.ctx || !this.engGain) return;
     const t = this.ctx.currentTime;
     if (!state.soundOn || !active) {
@@ -528,14 +535,15 @@ const soundEngine = {
       return;
     }
     const spd = Math.abs(speed);
-    const rpmNorm = Math.min(1.6, spd / 12.0 + (boosting ? 0.35 : 0));
-    const baseHz = 46 + rpmNorm * 82 + (state.speedLevel - 1) * 8;
+    const rpmNorm = Math.min(1.8, spd / 12.0 + (boosting ? 0.38 : 0));
+    const baseHz = 46 + rpmNorm * 88 + (state.speedLevel - 1) * 8;
     this.engOsc1.frequency.setTargetAtTime(baseHz, t, 0.04);
     this.engOsc2.frequency.setTargetAtTime(baseHz * 2.02, t, 0.04);
-    this.engFilter.frequency.setTargetAtTime(170 + rpmNorm * 380, t, 0.05);
+    this.engFilter.frequency.setTargetAtTime(175 + rpmNorm * 400, t, 0.05);
     const vol = Math.min(0.095, 0.02 + Math.min(1, spd / 10) * 0.055 + (boosting ? 0.02 : 0));
     this.engGain.gain.setTargetAtTime(vol, t, 0.06);
-    this.driftGain.gain.setTargetAtTime(drifting ? 0.045 : 0, t, 0.04);
+    const slip = Math.max(0, Math.min(1, typeof slipIntensity === "number" ? slipIntensity : (slipIntensity ? 1 : 0)));
+    this.driftGain.gain.setTargetAtTime(slip * 0.058, t, 0.04);
   },
 
   setHorn(on) {
@@ -601,6 +609,59 @@ const soundEngine = {
       src.start(t);
       src.stop(t + 0.27);
     }
+  },
+
+  playRollover() {
+    this.unlock();
+    if (!this.ctx || !state.soundOn) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const og = ctx.createGain();
+    osc.type = "sawtooth";
+    osc.frequency.setValueAtTime(110, t);
+    osc.frequency.exponentialRampToValueAtTime(28, t + 0.42);
+    og.gain.setValueAtTime(0.22, t);
+    og.gain.exponentialRampToValueAtTime(0.001, t + 0.45);
+    osc.connect(og);
+    og.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.46);
+    if (this.noiseBuf) {
+      const src = ctx.createBufferSource();
+      src.buffer = this.noiseBuf;
+      const flt = ctx.createBiquadFilter();
+      flt.type = "bandpass";
+      flt.frequency.setValueAtTime(980, t);
+      flt.frequency.exponentialRampToValueAtTime(420, t + 0.55);
+      flt.Q.value = 2.0;
+      const ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.22, t);
+      ng.gain.exponentialRampToValueAtTime(0.001, t + 0.58);
+      src.connect(flt);
+      flt.connect(ng);
+      ng.connect(ctx.destination);
+      src.start(t);
+      src.stop(t + 0.6);
+    }
+  },
+
+  playRecover() {
+    this.unlock();
+    if (!this.ctx || !state.soundOn) return;
+    const ctx = this.ctx;
+    const t = ctx.currentTime;
+    const osc = ctx.createOscillator();
+    const g = ctx.createGain();
+    osc.type = "triangle";
+    osc.frequency.setValueAtTime(140, t);
+    osc.frequency.exponentialRampToValueAtTime(340, t + 0.16);
+    g.gain.setValueAtTime(0.16, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
+    osc.connect(g);
+    g.connect(ctx.destination);
+    osc.start(t);
+    osc.stop(t + 0.22);
   },
 };
 
@@ -685,11 +746,12 @@ const coins = {
         wx = truck.x + f.x * dist + r.x * lat;
         wz = truck.z + f.z * dist + r.z * lat;
       } else {
-        wx = camAnchorSmooth.x + (Math.random() - 0.5) * 2 * padX;
-        wz = -14.0 + Math.random() * 17.0;
+        // Scatter coins around the truck's current room position (follows you room-to-room!)
+        const ang = Math.random() * Math.PI * 2;
+        const rad = 5.0 + Math.random() * 11.0;
+        wx = truck.x + Math.cos(ang) * rad;
+        wz = truck.z + Math.sin(ang) * rad;
       }
-      wx = Math.max(camAnchorSmooth.x - padX, Math.min(camAnchorSmooth.x + padX, wx));
-      wz = Math.max(-16.5, Math.min(4.5, wz));
       if (Math.hypot(wx - truck.x, wz - truck.z) < 3.2) continue;
       if (this.items.some((o) => Math.hypot(o.x - wx, o.z - wz) < 2.6)) continue;
       this.makeCoin(wx, wz);
@@ -882,6 +944,9 @@ class SpringCorner {
 const truck = {
   x: 0,
   z: -2,
+  vx: 0,
+  vz: 0,
+  yawRate: 0,
   heading: -Math.PI / 2,    // radians: 0 = -Z (away from camera), +PI/2 = -X (left), -PI/2 = +X (right)
   scale: 1.45,
   speed: 0,
@@ -894,6 +959,11 @@ const truck = {
   accelNow: 0,
   driftFactor: 0,
   isDrifting: false,
+  slipIntensity: 0,
+  rollAngle: 0,
+  rollVel: 0,
+  isRolledOver: false,
+  rollCooldown: 0,
   distance: 0,
   wheelAngles: [0, 0, 0, 0],
   springs: [new SpringCorner(), new SpringCorner(), new SpringCorner(), new SpringCorner()],
@@ -901,6 +971,9 @@ const truck = {
   reset(x, z, heading, scale) {
     this.x = x;
     this.z = z;
+    this.vx = 0;
+    this.vz = 0;
+    this.yawRate = 0;
     this.heading = heading;
     this.scale = scale;
     this.speed = 0;
@@ -910,9 +983,34 @@ const truck = {
     this.accelNow = 0;
     this.driftFactor = 0;
     this.isDrifting = false;
+    this.slipIntensity = 0;
+    // CoM weight transfer & physics-driven rollover state
+    this.rollAngle = 0;       // radians (0 = upright, +/- ~1.57 = on side, +/- PI = roof)
+    this.rollVel = 0;
+    this.isRolledOver = false;
+    this.rollCooldown = 0;
     this.distance = 0;
     this.wheelAngles = [0, 0, 0, 0];
     this.springs.forEach((s) => { s.pos = 0; s.vel = 0; });
+    state.lastSkidDist = 0;
+  },
+
+  recover() {
+    if (!this.isRolledOver && Math.abs(this.rollAngle) < 0.25) return;
+    this.isRolledOver = false;
+    this.rollAngle = 0;
+    this.rollVel = 0;
+    this.rollCooldown = 1.2;
+    this.vx *= 0.25;
+    this.vz *= 0.25;
+    this.speed *= 0.25;
+    this.yawRate = 0;
+    for (const s of this.springs) s.vel = -2.4;
+    soundEngine.playRecover();
+    if (navigator.vibrate) try { navigator.vibrate(20); } catch (_e) {}
+    state.coachAutoHideAt = performance.now() + 1200;
+    coachText.textContent = "Back upright!";
+    coachBar.className = "";
   },
 
   forwardVec() {
@@ -933,80 +1031,161 @@ const truck = {
     this.targetSpeed = 0;
   },
   step(dt, coasting = false, handbrake = false) {
-    // Realistic torque curve (snappy low-end launch, smooth climb near top speed) + natural coasting drag
-    const prevSpeed = this.speed;
-    if (coasting && !handbrake) {
-      const drag = 3.2 + Math.abs(this.speed) * 0.42;
-      if (Math.abs(this.speed) <= drag * dt) this.speed = 0;
-      else this.speed -= Math.sign(this.speed) * drag * dt;
-    } else {
-      const braking = handbrake || this.targetSpeed === 0 || this.speed * this.targetSpeed < 0;
-      const topRef = Math.max(this.maxSpeed * (GEAR_MULT[state.speedLevel] || 1), 1);
-      const speedFrac = Math.min(1, Math.abs(this.speed) / topRef);
-      const torque = braking ? 1.0 : (1.28 - 0.52 * speedFrac);
-      const rate = (braking ? this.brake : this.accel) * torque;
-      if (this.speed < this.targetSpeed) {
-        this.speed = Math.min(this.targetSpeed, this.speed + rate * dt);
-      } else if (this.speed > this.targetSpeed) {
-        this.speed = Math.max(this.targetSpeed, this.speed - rate * dt);
-      }
-    }
-    this.accelNow = (this.speed - prevSpeed) / Math.max(dt, 1e-4);
+    if (this.rollCooldown > 0) this.rollCooldown = Math.max(0, this.rollCooldown - dt);
 
-    // Faster, more flexible steering ramp + speed-sensitive max lock for race-car precision
+    // Pause runaway motion gracefully if camera optical tracking is temporarily lost
+    const trackingDamp = (state.anchorOn && state.camActive && state.trackStatus === "lost") ? 0.35 : 1.0;
+
+    // 1. Longitudinal drive force / torque curve / braking
+    const f0 = this.forwardVec();
+    const r0 = this.rightVec();
+    let vFwd = this.vx * f0.x + this.vz * f0.z;
+    let vLat = this.vx * r0.x + this.vz * r0.z;
+    const prevSpeed = vFwd;
+
+    if (this.isRolledOver) {
+      // Physically slide & scrape on roof/side until friction brings vehicle to rest
+      const slideDrag = 6.2;
+      const mag = Math.hypot(this.vx, this.vz);
+      if (mag > slideDrag * dt) {
+        this.vx -= (this.vx / mag) * slideDrag * dt;
+        this.vz -= (this.vz / mag) * slideDrag * dt;
+      } else {
+        this.vx = 0; this.vz = 0;
+      }
+      this.yawRate *= Math.max(0, 1 - dt * 4.5);
+      this.rollVel += (Math.sign(this.rollAngle || 1) * Math.PI * 0.52 - this.rollAngle) * dt * 10;
+      this.rollVel *= Math.max(0, 1 - dt * 5.2);
+      this.rollAngle += this.rollVel * dt;
+      this.x += this.vx * dt;
+      this.z += this.vz * dt;
+      this.speed = this.vx * f0.x + this.vz * f0.z;
+      this.slipIntensity = Math.min(1, mag / 10);
+      if (mag > 1.2 && Math.random() < 0.7) {
+        const sp = tableToScreen(this.x, this.z, 0.5 * this.scale);
+        sketch.emitSparks([{ x: sp.x, y: sp.y }], 3);
+        emitDust(this.x, this.z, -this.vx * 0.12, -this.vz * 0.12, this.scale * 1.15);
+      }
+      return;
+    }
+
+    if (coasting && !handbrake) {
+      const drag = 3.0 + Math.abs(vFwd) * 0.36;
+      if (Math.abs(vFwd) <= drag * dt) vFwd = 0;
+      else vFwd -= Math.sign(vFwd) * drag * dt;
+    } else {
+      const desired = this.targetSpeed * trackingDamp;
+      const braking = handbrake || desired === 0 || vFwd * desired < 0;
+      const topRef = Math.max(this.maxSpeed * (GEAR_MULT[state.speedLevel] || 1), 1);
+      const speedFrac = Math.min(1, Math.abs(vFwd) / topRef);
+      const torque = braking ? 1.0 : (1.30 - 0.50 * speedFrac);
+      const rate = (braking ? this.brake : this.accel) * torque;
+      if (vFwd < desired) vFwd = Math.min(desired, vFwd + rate * dt);
+      else if (vFwd > desired) vFwd = Math.max(desired, vFwd - rate * dt);
+    }
+    this.accelNow = (vFwd - prevSpeed) / Math.max(dt, 1e-4);
+
+    // 2. Steering ramp & real slip-angle tire grip curve
     const sRate = Math.abs(this.steerTarget) > Math.abs(this.steerSmooth) ? 13.0 : 15.0;
     const diff = this.steerTarget - this.steerSmooth;
     const stepS = sRate * dt;
     this.steerSmooth = Math.abs(diff) <= stepS ? this.steerTarget : this.steerSmooth + Math.sign(diff) * stepS;
 
-    // Handbrake drift while turning at speed
-    const drifting = handbrake && Math.abs(this.speed) > 2.0 && Math.abs(this.steerSmooth) > 0.20;
+    const speedNorm = Math.min(1, Math.abs(vFwd) / 16);
+    const drifting = handbrake && Math.abs(vFwd) > 2.0 && Math.abs(this.steerSmooth) > 0.2;
     this.isDrifting = drifting;
     this.driftFactor += ((drifting ? 1 : 0) - this.driftFactor) * Math.min(1, dt * 8);
 
-    // Full 360-degree responsive steering (tight carving at speed + nimble pivot turn from standstill!)
-    const speedNorm = Math.min(1, Math.abs(this.speed) / 16);
     const maxSteerDeg = (drifting ? 46 : 40) * (1 - 0.12 * speedNorm);
     const wheelbase = Math.max(2.0, WHEELBASE_UNITS * this.scale * 0.80);
     const steerAng = (maxSteerDeg * Math.PI / 180) * this.steerSmooth;
-    if (Math.abs(this.speed) > 0.12) {
-      const turnMult = drifting ? 1.85 : 1.38;
-      this.heading += (this.speed / wheelbase) * Math.tan(steerAng) * turnMult * dt;
-    } else if (Math.abs(this.steerSmooth) > 0.18) {
-      // Nimble 360° pivot spin when holding Left/Right from a stop
-      this.heading += this.steerSmooth * 2.85 * dt;
-    }
 
+    let targetYaw = 0;
+    if (Math.abs(vFwd) > 0.12) {
+      const turnMult = drifting ? 1.88 : 1.38;
+      targetYaw = (vFwd / wheelbase) * Math.tan(steerAng) * turnMult;
+    } else if (Math.abs(this.steerSmooth) > 0.18) {
+      targetYaw = this.steerSmooth * 2.85;
+    }
+    this.yawRate += (targetYaw - this.yawRate) * Math.min(1, dt * (drifting ? 6.5 : 10.5));
+    this.heading += this.yawRate * dt;
+
+    // Real tire lateral grip: handbrake or excessive speed breaks lateral traction -> oversteer slide!
+    const peakLatGrip = drifting ? 2.4 : (Math.abs(vFwd) > 15.0 ? 6.2 : 9.4);
+    const desiredVLat = -this.steerSmooth * Math.abs(vFwd) * (drifting ? 0.36 : 0.08);
+    const latCorrection = Math.max(-peakLatGrip * dt, Math.min(peakLatGrip * dt, desiredVLat - vLat));
+    vLat += latCorrection;
+    if (!drifting) vLat *= Math.max(0, 1 - dt * 5.0);
+
+    // Real-time tire slip intensity drives skid marks, smoke & tire squeal SFX
+    const hardBrakeSlip = (handbrake && Math.abs(vFwd) > 2.6) ? Math.min(1, Math.abs(vFwd) / 11) : 0;
+    const latSlip = Math.max(0, (Math.abs(vLat) - 1.1) / 4.2);
+    this.slipIntensity = Math.min(1, Math.max(hardBrakeSlip, drifting ? 0.85 : 0, latSlip));
+
+    // Recompose world-space velocity
     const f = this.forwardVec();
     const r = this.rightVec();
-    const slipLat = drifting ? -this.steerSmooth * this.speed * 0.26 : 0;
-    let nx = this.x + (f.x * this.speed + r.x * slipLat) * dt;
-    let nz = this.z + (f.z * this.speed + r.z * slipLat) * dt;
+    this.vx = f.x * vFwd + r.x * vLat;
+    this.vz = f.z * vFwd + r.z * vLat;
+    this.speed = vFwd;
 
-    // Generous open driving arena with real impact thud when slamming edge at high speed!
-    const padX = state.isLandscape ? 22.0 : 16.0;
-    const minZ = -21.0;
-    const maxZ = 8.0;
-    let hitWall = false;
-    if (nx < camAnchorSmooth.x - padX) { nx = camAnchorSmooth.x - padX; hitWall = true; }
-    if (nx > camAnchorSmooth.x + padX) { nx = camAnchorSmooth.x + padX; hitWall = true; }
-    if (nz < minZ) { nz = minZ; hitWall = true; }
-    if (nz > maxZ) { nz = maxZ; hitWall = true; }
-    if (hitWall && Math.abs(this.speed) > 4.2) {
-      triggerCrash("Crash!");
-      this.speed = -this.speed * 0.25; // slight real bumper recoil
+    // 3. Physics-driven CoM weight transfer & Rollover tipping torque!
+    // Tire-saturated lateral acceleration: G1/G2 rock-solid with body lean; G3/G4 quick swerve lifts
+    // inside tires (~43°); sustained excessive-speed full-lock turns physically tip past 60°!
+    const maxTireLat = drifting ? 45 : 75;
+    const aLat = Math.max(-maxTireLat, Math.min(maxTireLat, vFwd * this.yawRate));
+    const ssf = 52.0;
+    const speedFactor = Math.max(0, Math.min(1.5, (Math.abs(vFwd) - 13.5) / 6.0));
+    const tipTorque = Math.sign(aLat) * Math.max(0, Math.abs(aLat) - ssf) * 0.42 * speedFactor;
+    const restoring = -14.5 * Math.sin(this.rollAngle) - 4.0 * this.rollVel;
+    this.rollVel += (restoring + (this.rollCooldown <= 0 ? tipTorque : 0) + aLat * 0.055) * dt;
+    this.rollAngle += this.rollVel * dt;
+
+    if (this.rollCooldown <= 0 && Math.abs(this.rollAngle) >= 1.05 && Math.abs(vFwd) > 14.0) {
+      // Genuine physics rollover triggered by speed + turning lateral acceleration!
+      this.isRolledOver = true;
+      soundEngine.playRollover();
+      state.shakeAmt = 1.15;
+      if (navigator.vibrate) try { navigator.vibrate([50, 30, 80]); } catch (_e) {}
+      const flash = document.getElementById("crashFlash");
+      if (flash) {
+        flash.classList.add("active");
+        setTimeout(() => flash.classList.remove("active"), 260);
+      }
+      const sp = tableToScreen(this.x, this.z, 1.0 * this.scale);
+      sketch.emitSparks([{ x: sp.x, y: sp.y }], 36);
+      state.coachAutoHideAt = performance.now() + 8000;
+      coachText.textContent = "Rollover! Tap Flip Car";
+      coachBar.className = "warn";
+      updateHUD();
+      return;
     }
 
+    // 4. Room-to-Room smooth continuous coordinates (gentle camera follow near viewport edges)
+    const nx = this.x + this.vx * dt;
+    const nz = this.z + this.vz * dt;
     this.distance += Math.hypot(nx - this.x, nz - this.z);
     this.x = nx;
     this.z = nz;
 
-    // 4 wheels spin matched exactly to ground distance traveled
+    // Comfort region: smoothly glide virtual camera offset if driving toward edges (no harsh teleport box!)
+    const proj = tableToScreen(this.x, this.z, 0);
+    const marginX = window.innerWidth * 0.16;
+    const marginY = window.innerHeight * 0.16;
+    if (proj.x < marginX || proj.x > window.innerWidth - marginX || proj.y < marginY || proj.y > window.innerHeight - marginY) {
+      const followRate = Math.min(1, dt * 3.4);
+      camAnchorOffset.x += (this.x - camAnchorOffset.x) * followRate;
+      camAnchorOffset.z += (this.z + 2.0 - camAnchorOffset.z) * followRate;
+      state.roomOffset.x = Math.round(camAnchorOffset.x * 10) / 10;
+      state.roomOffset.z = Math.round(camAnchorOffset.z * 10) / 10;
+    }
+
+    // 5. Distance-locked 4-wheel spin
     const radiusWorld = WHEEL_RADIUS_UNITS * this.scale;
     const dAng = (this.speed * dt) / Math.max(radiusWorld, 0.1);
     for (let i = 0; i < 4; i++) this.wheelAngles[i] += dAng;
 
-    // Active race suspension: road bumps + real acceleration squat / brake dive + cornering body roll
+    // 6. Active 4-corner spring-damper suspension (bumps + squat/dive + CoM roll)
     const speedRatio = Math.abs(this.speed) / Math.max(this.maxSpeed, 1);
     for (let i = 0; i < 4; i++) {
       const ph = this.distance * 0.9 + i * 1.7;
@@ -1014,23 +1193,38 @@ const truck = {
       this.springs[i].step(dt, 4.8 * bump * speedRatio);
     }
     const pitchPush = Math.max(-1, Math.min(1, this.accelNow / 14)) * 0.032;
-    const rollPush = this.steerSmooth * Math.min(1.2, speedRatio) * 0.036;
+    const rollPush = Math.max(-1, Math.min(1, aLat / 14)) * 0.044;
     this.springs[0].pos += (pitchPush - rollPush) * dt * 5;
     this.springs[1].pos += (pitchPush + rollPush) * dt * 5;
     this.springs[2].pos += (-pitchPush - rollPush) * dt * 5;
     this.springs[3].pos += (-pitchPush + rollPush) * dt * 5;
 
-    // Tire smoke / dust behind rear wheels (extra heavy while drifting or boosting!)
-    const smokeProb = drifting ? 0.95 : Math.min(0.6, speedRatio * dt * 28);
-    if (Math.abs(this.speed) > 1.6 && Math.random() < smokeProb) {
+    // 7. Persistent tire skid marks driven by real slipIntensity!
+    if (this.slipIntensity > 0.32 && this.distance - state.lastSkidDist >= 0.42) {
+      state.lastSkidDist = this.distance;
+      const s = this.scale;
+      for (const sx of [-1, 1]) {
+        skidMarks.stamp(
+          this.x - f.x * 1.55 * s + r.x * sx * 1.48 * s,
+          this.z - f.z * 1.55 * s + r.z * sx * 1.48 * s,
+          this.heading,
+          s,
+          0.22 + this.slipIntensity * 0.34
+        );
+      }
+    }
+
+    // 8. Rear tire smoke proportional to real slipIntensity
+    const smokeProb = this.slipIntensity > 0.25 ? 0.9 : Math.min(0.55, speedRatio * dt * 24);
+    if (Math.abs(this.speed) > 1.4 && Math.random() < smokeProb) {
       const s = this.scale;
       for (const sx of [-1, 1]) {
         emitDust(
           this.x - f.x * 1.6 * s + r.x * sx * 1.55 * s,
           this.z - f.z * 1.6 * s + r.z * sx * 1.55 * s,
-          -f.x * this.speed * 0.18 + (drifting ? -r.x * this.steerSmooth * 1.4 : 0),
-          -f.z * this.speed * 0.18 + (drifting ? -r.z * this.steerSmooth * 1.4 : 0),
-          drifting ? s * 1.25 : s
+          -f.x * this.speed * 0.16 - r.x * vLat * 0.25,
+          -f.z * this.speed * 0.16 - r.z * vLat * 0.25,
+          this.slipIntensity > 0.4 ? s * 1.25 : s
         );
       }
     }
@@ -1040,8 +1234,10 @@ const truck = {
 function syncTruckMesh(alpha = 1, extraScale = 1) {
   if (!truckRoot) return;
   const s = truck.scale * extraScale;
-  truckRoot.position.set(truck.x, 0, truck.z);
-  truckRoot.rotation.set(0, truck.heading, 0);
+  // Lift slightly when rolled onto its side so roof/wheels stay cleanly above floor Y=0
+  const rollLift = Math.abs(Math.sin(truck.rollAngle || 0)) * 0.92 * s;
+  truckRoot.position.set(truck.x, rollLift, truck.z);
+  truckRoot.rotation.set(0, truck.heading, truck.rollAngle || 0);
   truckRoot.scale.setScalar(s);
 
   if (truckParts.bodyGroup) {
@@ -1077,6 +1273,11 @@ function syncTruckMesh(alpha = 1, extraScale = 1) {
   contactBlob.position.set(truck.x, 0.015, truck.z);
   contactBlob.rotation.set(-Math.PI / 2, 0, truck.heading);
   contactBlob.scale.set(s, s, 1);
+
+  // Follow real floor shadows & directional sunlight continuously across rooms!
+  shadowPlane.position.set(truck.x, 0, truck.z);
+  keyLight.position.set(truck.x - 12, 24, truck.z + 14);
+  keyLight.target.position.set(truck.x, 0, truck.z);
 }
 
 // =========================================================================
@@ -1343,6 +1544,7 @@ function resetToDrawMode() {
   state.spotPickMode = false;
   document.body.classList.remove("spot-pick-mode");
   spotAnchor.reset();
+  skidMarks.clear();
   coins.clear();
   soundEngine.setHorn(false);
   soundEngine.updateEngine(0, false, false, false);
@@ -1676,6 +1878,18 @@ const obstacle = {
         state.obsToastUntil = nowMs + 2200;
         state.obsCooldownUntil = nowMs + 6000;
         speakAdvice(this.side);
+        // Directional speed-dependent impact recoil when slamming a detected obstacle head-on
+        if (truck.speed > 5.0) {
+          const recoil = Math.min(0.45, truck.speed / 26);
+          const f = truck.forwardVec();
+          truck.vx -= f.x * truck.speed * (1 + recoil);
+          truck.vz -= f.z * truck.speed * (1 + recoil);
+          truck.speed *= -recoil;
+          for (const s of truck.springs) s.vel -= 2.2;
+          const sp = tableToScreen(truck.x + f.x * 2.2 * truck.scale, truck.z + f.z * 2.2 * truck.scale, 0.5 * truck.scale);
+          sketch.emitSparks([{ x: sp.x, y: sp.y }], 18);
+          triggerCrash("Obstacle impact!");
+        }
       }
       state.wasBlocked = true;
     } else {
@@ -2120,17 +2334,21 @@ const spotAnchor = {
     const tStd = Math.sqrt(tVar / tmpl.length);
 
     if (avgErr < 22 && tStd > 9) {
+      this.lostFrames = 0;
+      const conf = Math.max(0.35, Math.min(1, 1 - avgErr / 26));
+      state.trackConfidence = conf;
+      state.trackStatus = conf > 0.6 ? "locked" : "degraded";
       const mdx = bestX - this.tx;
       const mdy = bestY - this.ty;
       // Deadzone eliminates micro-jitter while preserving smooth camera stabilization
       if (Math.abs(mdx) >= 2 || Math.abs(mdy) >= 2) {
         const span = getVisibleFloorSpan(-2.0);
-        camAnchorOffset.x = Math.max(-5.5, Math.min(5.5, camAnchorOffset.x - (mdx / 160) * span * 0.72));
-        camAnchorOffset.z = Math.max(-4.5, Math.min(4.5, camAnchorOffset.z - (mdy / 90) * span * 0.52));
+        camAnchorOffset.x = Math.max(-6.5, Math.min(6.5, camAnchorOffset.x - (mdx / 160) * span * 0.72));
+        camAnchorOffset.z = Math.max(-5.5, Math.min(5.5, camAnchorOffset.z - (mdy / 90) * span * 0.52));
       }
       this.tx = bestX;
       this.ty = bestY;
-      // Slowly refresh template so gentle lighting changes stay locked
+      // Slowly refresh template so gentle lighting changes stay locked across doorways
       let idx = 0;
       for (let y = -half; y < half; y++) {
         for (let x = -half; x < half; x++) {
@@ -2139,8 +2357,17 @@ const spotAnchor = {
         }
       }
     } else {
-      // Low texture or fast pan: hold steady gently instead of jittering!
+      // Tracking confidence dropped (fast pan / doorway / blank floor):
+      // Preserve reliable car transform smoothly, pause excessive runaway speed, and auto re-seed when settled!
+      this.lostFrames = (this.lostFrames || 0) + 1;
+      state.trackConfidence = Math.max(0, state.trackConfidence - 0.14);
+      state.trackStatus = this.lostFrames > 6 ? "lost" : "degraded";
       camAnchorOffset.multiplyScalar(0.96);
+      if (this.lostFrames > 18) {
+        const sp = tableToScreen(truck.x, truck.z, 0);
+        this.pinAt(sp.x, sp.y);
+        this.lostFrames = 0;
+      }
     }
   },
 };
@@ -2423,10 +2650,22 @@ function updateHUD() {
       coachBar.className = "";
       btnSmartEvade.classList.remove("show");
       coachText.textContent = "Tap floor to pin";
+    } else if (truck.isRolledOver) {
+      statusDot.className = "brand-dot warn";
+      coachBar.className = "warn";
+      coachText.textContent = "Rolled over!";
+      btnSmartEvade.textContent = "Flip Car";
+      btnSmartEvade.classList.add("show");
+    } else if (state.anchorOn && state.camActive && state.trackStatus === "lost") {
+      statusDot.className = "brand-dot warn";
+      coachBar.className = "warn";
+      btnSmartEvade.classList.remove("show");
+      coachText.textContent = "Steady phone — re-locking";
     } else if (state.obsOn && obstacle.blocked && nowMs < state.obsToastUntil) {
       statusDot.className = "brand-dot warn";
       coachBar.className = "warn";
       coachText.textContent = obstacle.advice;
+      btnSmartEvade.textContent = "Bypass";
       btnSmartEvade.classList.add("show");
     } else if (truck.isDrifting) {
       statusDot.className = "brand-dot warn";
@@ -2557,6 +2796,11 @@ document.getElementById("btnCruise").addEventListener("click", () => {
 document.getElementById("btnRoadQuick").addEventListener("click", () => { state.roadOn = !state.roadOn; updateHUD(); });
 document.getElementById("btnHandQuick").addEventListener("click", () => toggleHandTracking());
 document.getElementById("btnSmartEvade").addEventListener("click", () => {
+  if (truck.isRolledOver) {
+    truck.recover();
+    updateHUD();
+    return;
+  }
   state.evadeSide = obstacle.side;
   state.evadeTimer = 1.65;
   state.cruiseOn = false;
@@ -2638,6 +2882,9 @@ window.addEventListener("keydown", (ev) => {
     soundEngine.setHorn(true);
   } else if ((ev.key === "l" || ev.key === "L") && !ev.repeat) {
     setLightsEnabled(!state.lightsOn);
+  } else if ((ev.key === "f" || ev.key === "F") && !ev.repeat) {
+    truck.recover();
+    updateHUD();
   } else if ((ev.key === "-") && !ev.repeat) {
     state.speedLevel = Math.max(1, state.speedLevel - 1);
     updateHUD();
@@ -2676,7 +2923,8 @@ function loop(nowMs) {
   updateDriving(dt);
   coins.update(dt, nowMs / 1000);
   if (state.shakeAmt > 0.01) state.shakeAmt = Math.max(0, state.shakeAmt - dt * 3.8);
-  soundEngine.updateEngine(truck.speed, truck.isDrifting, state.driveKeys.boost, state.mode === "truck");
+  soundEngine.updateEngine(truck.speed, truck.slipIntensity || 0, state.driveKeys.boost, state.mode === "truck");
+  skidMarks.update(dt);
   updateDust(dt);
   renderRoadOverlay(nowMs / 1000);
   renderSketchOverlay(dt, nowMs / 1000);

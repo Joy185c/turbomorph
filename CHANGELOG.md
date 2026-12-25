@@ -1,5 +1,17 @@
 # Changelog
 
+## [1.4.0] - 2026-12-25
+
+### Added
+- **Incremental ROOM RACER / TURBO AR Enhancement (`web/`, `turbo-ar-v14`, preserving `4b5af33` UI & real-floor AR concept):**
+  - **Tracking Confidence & Stabilization (`spotAnchor` v2):** Added confidence scoring (`locked` / `degraded` / `lost`), speed damping during temporary loss (prevents teleport/sliding), and auto re-seed when camera settles across doorways.
+  - **Room-to-Room Continuous Coordinates:** Replaced cramped box walls with smooth viewport-margin camera glide, shadow-plane/light tracking beneath the truck, and room-centered coin spawning.
+  - **Realistic Vehicle Physics v2:** Decomposed world velocity `(vx, vz)` into longitudinal/lateral axes for slip-angle tire grip, high-speed oversteer loss of control, Center-of-Mass lateral load transfer (`aLat = vFwd * yawRate`), **physics-driven rollover** past `±60°` with roof-slide sparks/smoke, and one-tap **`Flip Car`** / `F` recovery.
+  - **Pooled Tire Skid Marks (`web/physics_fx.js`):** 160 fading rubber tracks stamped under rear wheels driven strictly by real `slipIntensity`.
+  - **Physics-Driven Audio:** Modulated tire squeal proportional to `slipIntensity`, plus metallic rollover scrape and recovery spring SFX.
+  - **Optional Obstacle Impact Recoil:** Directional speed-dependent bumper recoil, suspension dive, and sparks when `Obstacle Alert` is enabled (remains Off by default).
+  - Updated `web/TRACKING_LIMITATIONS.md` with honest monocular browser limits and native WebXR / ARCore / ARKit upgrade path.
+
 ## [1.2.0] - 2026-12-25
 
 ### Added

@@ -1,7 +1,7 @@
 # TURBO — Project Status & Testing Report
 
 **Last Updated:** 2026-12-25
-**Current Phase:** Python Desktop App (Phases 01–10) Verified + Browser AR Racing App (`web/`, `turbo-ar-v10`) Deployed on Cloudflare Pages
+**Current Phase:** Python Desktop App (Phases 01–10) Verified + Browser AR App (`web/`, `turbo-ar-v14` preserving `4b5af33` floor AR with realistic rollover physics, skid marks & stabilization)
 
 ---
 
