@@ -2419,11 +2419,22 @@ drawCanvas.addEventListener("pointerup", endPointer);
 drawCanvas.addEventListener("pointercancel", endPointer);
 
 // =========================================================================
-// Camera Startup & Switching
+// Camera Startup & Switching (with universal fallback & clear error reasons)
 // =========================================================================
+function showCameraReason(msg) {
+  state.coachAutoHideAt = performance.now() + 6500;
+  if (coachText) coachText.textContent = msg;
+  if (coachBar) coachBar.className = "warn";
+}
+
 async function startCamera(facing = "environment") {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
     startDemoMode();
+    showCameraReason(
+      window.isSecureContext
+        ? "Camera API unavailable on this browser"
+        : "Camera blocked on HTTP — use HTTPS link"
+    );
     return;
   }
   if (state.camStream) {
@@ -2432,27 +2443,31 @@ async function startCamera(facing = "environment") {
   }
   state.camFacing = facing;
   try {
-    let stream;
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { exact: facing },
-          width: { ideal: 1280 },
-          height: { ideal: 720 },
-          frameRate: { ideal: 60, min: 24 },
-        },
-        audio: false,
-      });
-    } catch (_e) {
-      stream = await navigator.mediaDevices.getUserMedia({
-        video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } },
-        audio: false,
-      });
+    let stream = null;
+    const attempts = [
+      { video: { facingMode: { exact: facing }, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 60, min: 24 } }, audio: false },
+      { video: { facingMode: { ideal: facing }, width: { ideal: 1280 }, height: { ideal: 720 } }, audio: false },
+      { video: { facingMode: facing }, audio: false },
+      { video: true, audio: false },
+    ];
+    let lastErr = null;
+    for (const constraints of attempts) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+        break;
+      } catch (e) {
+        lastErr = e;
+        if (e?.name === "NotAllowedError" || e?.name === "PermissionDeniedError") throw e;
+      }
     }
+    if (!stream) throw lastErr || new Error("No camera stream");
+
     state.camStream = stream;
+    videoEl.muted = true;
+    videoEl.setAttribute("playsinline", "");
     videoEl.srcObject = stream;
     videoEl.classList.toggle("mirrored", facing === "user");
-    await videoEl.play();
+    try { await videoEl.play(); } catch (_playErr) {}
     state.camActive = true;
     fallbackCanvas.style.display = "none";
     videoEl.style.display = "block";
@@ -2462,8 +2477,19 @@ async function startCamera(facing = "environment") {
     document.getElementById("btnBackCam").classList.toggle("primary", facing === "environment");
     document.getElementById("btnFrontCam").classList.toggle("primary", facing === "user");
     updateHUD();
-  } catch (_err) {
+  } catch (err) {
+    console.warn("Camera start failed:", err);
     startDemoMode();
+    const name = err?.name || "";
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      showCameraReason("Camera permission denied — allow in browser");
+    } else if (name === "NotReadableError" || name === "TrackStartError") {
+      showCameraReason("Camera busy in another app");
+    } else if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      showCameraReason("No camera detected");
+    } else {
+      showCameraReason("Camera unavailable — Demo mode");
+    }
   }
 }
 
